@@ -1,0 +1,378 @@
+/* ==========================================================================
+   LightCut · dialogs, export flow, drop overlay
+   ========================================================================== */
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--gh-modal-backdrop);
+  animation: fadeIn 80ms ease-out;
+}
+
+.modal {
+  width: min(512px, 100%);
+  max-height: min(92vh, 900px);
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius-cards);
+  background: var(--color-white);
+  border: 1px solid var(--color-border-grey);
+  box-shadow: var(--gh-overlay-shadow);
+  animation: fadeIn 80ms ease-out;
+  overflow: hidden;
+}
+.modal-head {
+  flex-shrink: 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--gh-hairline);
+}
+.modal-title {
+  font-size: 16px;
+  font-weight: var(--font-weight-semibold);
+  line-height: 1.4;
+  letter-spacing: 0;
+  color: var(--color-ink);
+}
+.modal-sub {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--color-muted-grey);
+}
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+/* ---- Export form --------------------------------------------------------- */
+
+.export-form {
+  padding: 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.field.block {
+  gap: 8px;
+}
+.field.block > span {
+  font-size: 12px;
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-muted-grey);
+  letter-spacing: 0.02em;
+}
+.option-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.option-row.three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.option-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 12px 16px;
+  border-radius: var(--radius-cards);
+  text-align: left;
+  background: var(--color-canvas-grey);
+  border: 1px solid var(--color-border-grey);
+  transition: background-color 80ms ease-out, border-color 80ms ease-out;
+}
+.option-card:hover:not(:disabled) {
+  background: var(--color-white);
+}
+.option-card:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.option-card .option-sub {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-right: 8px;
+}
+.option-card.active {
+  background: var(--gh-blue-soft);
+  border-color: var(--color-link-blue);
+}
+.option-card.active::after {
+  content: '';
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pills);
+  background: var(--color-link-blue);
+}
+.option-title {
+  font-size: 13px;
+  font-weight: var(--font-weight-medium);
+  color: var(--color-ink);
+}
+.option-sub {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums lining-nums;
+  font-size: 11px;
+  color: var(--color-muted-grey);
+}
+.option-hint {
+  font-size: 11px;
+  color: var(--color-muted-grey);
+  line-height: 1.45;
+  padding-right: 8px;
+}
+
+.export-summary {
+  padding: 16px;
+  border-radius: var(--radius-cards);
+  background: var(--color-canvas-grey);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.summary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--color-muted-grey);
+}
+.summary-row strong {
+  font-weight: var(--font-weight-medium);
+  color: var(--color-ink);
+  text-align: right;
+}
+.summary-row.total {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--color-border-grey);
+  color: var(--color-ink);
+}
+.summary-row.total strong {
+  color: var(--color-ink);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums lining-nums;
+  font-size: 13px;
+  font-weight: var(--font-weight-semibold);
+}
+
+.export-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 16px;
+  border-radius: var(--radius-cards);
+  border: 1px solid var(--gh-danger-line);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-danger);
+  background: var(--gh-danger-soft);
+  word-break: break-word;
+  user-select: text;
+}
+.export-error svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.export-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-muted-grey);
+}
+.export-note svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--color-muted-grey);
+}
+.export-form .modal-actions {
+  margin-top: 0;
+}
+
+/* ---- Export progress ----------------------------------------------------- */
+
+.export-progress,
+.export-done {
+  padding: 24px;
+  animation: fadeIn 80ms ease-out;
+}
+.ep-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.ep-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-ink);
+}
+.ep-title svg {
+  color: var(--color-link-blue);
+}
+.ep-pct {
+  font-family: var(--font-mono);
+  font-size: 18px;
+  font-variant-numeric: tabular-nums lining-nums;
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: -0.01em;
+  color: var(--color-ink);
+}
+.progress-bar {
+  height: 6px;
+  border-radius: var(--radius-pills);
+  background: var(--color-border-grey);
+  overflow: hidden;
+}
+.progress-fill {
+  height: 100%;
+  border-radius: var(--radius-pills);
+  background: var(--gh-blue-solid);
+  transition: width 80ms linear;
+}
+.ep-stage {
+  margin-top: 12px;
+  font-size: 12px;
+  color: var(--color-muted-grey);
+  min-height: 18px;
+}
+.ep-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 16px;
+  padding: 12px 16px;
+  border-radius: var(--radius-cards);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-muted-grey);
+  background: var(--color-canvas-grey);
+}
+.ep-note svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--color-muted-grey);
+}
+
+/* ---- Export done --------------------------------------------------------- */
+
+.export-done {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+.done-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-pills);
+  display: grid;
+  place-items: center;
+  color: var(--color-success);
+  background: var(--gh-success-soft);
+  margin-bottom: 12px;
+}
+.done-title {
+  font-size: 16px;
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-ink);
+}
+.done-file {
+  margin-top: 4px;
+  max-width: 100%;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--color-muted-grey);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.done-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+.done-meta .meta-chip {
+  color: var(--color-muted-grey);
+  background: var(--color-canvas-grey);
+}
+.done-note {
+  margin: 12px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-muted-grey);
+  max-width: 380px;
+}
+.export-done .modal-actions {
+  justify-content: center;
+  margin-top: 20px;
+}
+
+/* ---- Full-window file drop overlay --------------------------------------- */
+
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  background: var(--gh-drop-backdrop);
+  pointer-events: none;
+  animation: fadeIn 80ms ease-out;
+}
+.drop-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 24px 32px;
+  border-radius: var(--radius-cards);
+  color: var(--color-ink);
+  background: var(--color-white);
+  border: 1px dashed var(--color-link-blue);
+  box-shadow: var(--gh-overlay-shadow);
+}
+.drop-card > svg {
+  color: var(--color-link-blue);
+  margin-bottom: 8px;
+}
+.drop-title {
+  font-size: 16px;
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-ink);
+}
+.drop-sub {
+  font-size: 12px;
+  color: var(--color-muted-grey);
+}
+
+@media (max-width: 1040px) {
+  .timeline-panel {
+    margin: 0 16px 12px;
+  }
+}
