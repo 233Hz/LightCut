@@ -373,6 +373,6 @@
 
 @media (max-width: 1040px) {
   .timeline-panel {
-    margin: 0 16px 12px;
+    margin: 0;
   }
 }

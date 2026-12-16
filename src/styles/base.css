@@ -348,8 +348,8 @@ textarea:focus-visible {
   min-height: 0;
   display: grid;
   grid-template-columns: 256px minmax(0, 1fr) 320px;
-  gap: 16px;
-  padding: 16px;
+  gap: 0;
+  padding: 0;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -740,9 +740,15 @@ textarea:focus-visible {
 .inspector {
   min-height: 0;
   min-width: 0;
-  border-radius: var(--radius-cards);
+  border-radius: 0;
   background: var(--color-white);
-  border: 1px solid var(--color-border-grey);
+  border: 0;
+}
+.media-panel {
+  border-right: 1px solid var(--color-border-grey);
+}
+.inspector {
+  border-left: 1px solid var(--color-border-grey);
 }
 .media-panel,
 .inspector {
