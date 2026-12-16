@@ -22,7 +22,7 @@ export type C2D = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 export type AnyCanvas = HTMLCanvasElement | OffscreenCanvas;
 
 export interface RenderSource {
-  getVideoFrame(assetId: string, sourceTimeUs: number): Promise<AnyCanvas | null>;
+  getVideoFrame(assetId: string, sourceTimeUs: number, clipId?: string): Promise<AnyCanvas | null>;
   getImageFrame(assetId: string): Promise<AnyCanvas | null>;
 }
 
@@ -227,10 +227,14 @@ function getTextSource(scratch: RenderScratch, clip: Clip, scale: number): AnyCa
 }
 
 function colorFilters(brightness: number, contrast: number, saturation: number): string {
+  const b = Math.abs(brightness - 1) > 0.002;
+  const c = Math.abs(contrast - 1) > 0.002;
+  const s = Math.abs(saturation - 1) > 0.002;
+  if (!b && !c && !s) return '';
   const parts: string[] = [];
-  if (Math.abs(brightness - 1) > 0.002) parts.push(`brightness(${brightness.toFixed(3)})`);
-  if (Math.abs(contrast - 1) > 0.002) parts.push(`contrast(${contrast.toFixed(3)})`);
-  if (Math.abs(saturation - 1) > 0.002) parts.push(`saturate(${saturation.toFixed(3)})`);
+  if (b) parts.push(`brightness(${brightness.toFixed(3)})`);
+  if (c) parts.push(`contrast(${contrast.toFixed(3)})`);
+  if (s) parts.push(`saturate(${saturation.toFixed(3)})`);
   return parts.join(' ');
 }
 
@@ -244,7 +248,7 @@ async function resolveClipSource(
   if (clip.kind === 'text') return getTextSource(scratch, clip, scale);
   if (!clip.assetId) return null;
   if (clip.kind === 'image') return (await source.getImageFrame(clip.assetId)) as CanvasImageSource | null;
-  return (await source.getVideoFrame(clip.assetId, clipSourceTimeUs(clip, timelineUs))) as CanvasImageSource | null;
+  return (await source.getVideoFrame(clip.assetId, clipSourceTimeUs(clip, timelineUs), clip.id)) as CanvasImageSource | null;
 }
 
 interface DrawOptions {
@@ -282,16 +286,28 @@ async function drawClipLayer(
   const contrast = Math.max(0, sampleProp(clip, 'contrast', local));
   const saturation = Math.max(0, sampleProp(clip, 'saturation', local));
   const filter = colorFilters(brightness, contrast, saturation);
+  const dx = x * scale + (options.offsetX ?? 0);
+  const dy = y * scale + (options.offsetY ?? 0);
+
+  // Common case: untransformed, opaque, unfiltered full-frame draw. Skip state setup entirely.
+  if (alpha === 1 && !filter && rotation === 0 && clipScale === 1 && dx === 0 && dy === 0) {
+    ctx.drawImage(image, 0, 0, W, H);
+    return;
+  }
 
   ctx.save();
-  ctx.globalAlpha = alpha;
+  if (alpha !== 1) ctx.globalAlpha = alpha;
   if (filter) ctx.filter = filter;
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
-  ctx.translate(W / 2 + x * scale + (options.offsetX ?? 0), H / 2 + y * scale + (options.offsetY ?? 0));
-  if (rotation !== 0) ctx.rotate((rotation * Math.PI) / 180);
-  ctx.scale(clipScale, clipScale);
-  ctx.drawImage(image, -W / 2, -H / 2, W, H);
+  if (rotation === 0 && clipScale === 1) {
+    ctx.drawImage(image, dx, dy, W, H);
+  } else {
+    ctx.translate(W / 2 + dx, H / 2 + dy);
+    if (rotation !== 0) ctx.rotate((rotation * Math.PI) / 180);
+    ctx.scale(clipScale, clipScale);
+    ctx.drawImage(image, -W / 2, -H / 2, W, H);
+  }
   ctx.restore();
 }
 
@@ -369,6 +385,29 @@ async function drawVisualState(
   await drawClipLayer(ctx, to, timelineUs, project, scale, source, scratch, { offsetX: dxTo });
 }
 
+// Project objects are immutable (mutations clone and replace the reference), so per-project
+// derived lookup tables can be cached safely for the lifetime of that project reference.
+const transitionIndexCache = new WeakMap<Project, TransitionIndex>();
+const visualTrackOrderCache = new WeakMap<Project, ReturnType<typeof visualTrackOrder>>();
+
+function cachedTransitionIndex(project: Project): TransitionIndex {
+  let index = transitionIndexCache.get(project);
+  if (!index) {
+    index = buildTransitionIndex(project);
+    transitionIndexCache.set(project, index);
+  }
+  return index;
+}
+
+function cachedVisualTracks(project: Project): ReturnType<typeof visualTrackOrder> {
+  let tracks = visualTrackOrderCache.get(project);
+  if (!tracks) {
+    tracks = visualTrackOrder(project);
+    visualTrackOrderCache.set(project, tracks);
+  }
+  return tracks;
+}
+
 export async function renderComposition(
   ctx: C2D,
   project: Project,
@@ -386,8 +425,8 @@ export async function renderComposition(
   ctx.fillStyle = background;
   ctx.fillRect(0, 0, W, H);
 
-  const index: TransitionIndex = buildTransitionIndex(project);
-  for (const track of visualTrackOrder(project)) {
+  const index = cachedTransitionIndex(project);
+  for (const track of cachedVisualTracks(project)) {
     const state = getTrackVisualState(project, track, timelineUs, index);
     if (!state) continue;
     await drawVisualState(ctx, state, timelineUs, project, scale, source, scratch, track.kind === 'video');

@@ -199,6 +199,11 @@ export interface RenderedAudioMix {
   channels: [Float32Array, Float32Array];
 }
 
+export interface RenderAudioMixOptions {
+  /** Called when the mix enters a new visible stage ("decode" = resolving/stretching clips, "mix" = offline render). */
+  onStage?: (stage: 'decode' | 'mix') => void;
+}
+
 function buildGainCurve(clip: Clip, entry: ClipTransitionEntry, startUs: number, endUs: number): Float32Array {
   const durSec = Math.max(0.001, (endUs - startUs) / US);
   const points = clamp(Math.ceil(durSec * 200) + 1, 2, 30_000);
@@ -220,11 +225,14 @@ export async function renderAudioMix(
   provider: AudioRuntimeProvider,
   timelineEndUs: number,
   sampleRate = 48000,
+  options?: RenderAudioMixOptions,
 ): Promise<RenderedAudioMix | null> {
   const index = buildTransitionIndex(project);
+  options?.onStage?.('decode');
   const segments = await buildAudioSegments(project, assets, provider, 0, timelineEndUs, index);
   if (segments.length === 0) return null;
 
+  options?.onStage?.('mix');
   const length = Math.max(1, Math.ceil((timelineEndUs / US) * sampleRate));
   const offline = new OfflineAudioContext(2, length, sampleRate);
   const clipById = new Map<string, Clip>();

@@ -9,6 +9,7 @@ import { saveExportToOpfs } from '../core/storage';
 import { safeFileName } from '../core/time';
 import { assetRecord, useEditorStore } from '../store/editor';
 import { getExportSize, defaultExportFileName, exportClipLabel, getQualityConfig } from './exportConfig';
+import type { ExportTiming } from './exportTiming';
 import type {
   ExportStartMessage,
   ExportWorkerIn,
@@ -41,6 +42,8 @@ interface ExportStoreState {
   error: string | null;
   result: ExportResultInfo | null;
   options: ExportOptions | null;
+  /** Timing data of the most recent export run (diagnostics only, not shown in the UI). */
+  lastTiming: ExportTiming | null;
   openDialog: (scope?: ExportScope) => void;
   setScope: (scope: ExportScope) => void;
   closeDialog: () => void;
@@ -79,6 +82,7 @@ export const useExportStore = create<ExportStoreState>((set) => ({
   error: null,
   result: null,
   options: null,
+  lastTiming: null,
   openDialog: (requestedScope = 'project') =>
     set((s) => {
       const busy = isExportBusy(s.status);
@@ -218,19 +222,34 @@ export async function startExport(rawOptions?: Partial<ExportOptions>): Promise<
   const previous = useExportStore.getState().result;
   if (previous?.url) URL.revokeObjectURL(previous.url);
 
-  patch({ status: 'preparing', progress: 0, stage: '检查浏览器编码能力…', error: null, result: null, options });
+  patch({ status: 'preparing', progress: 0, stage: '检查浏览器编码能力…', error: null, result: null, options, lastTiming: null });
+
+  const timing: ExportTiming = {};
+  const exportStart = performance.now();
+  const finishTiming = (workerTiming?: ExportTiming, extra?: Partial<ExportTiming>): ExportTiming => {
+    const combined: ExportTiming = {
+      ...timing,
+      ...(workerTiming ?? {}),
+      ...(extra ?? {}),
+      totalMs: performance.now() - exportStart,
+    };
+    console.debug(`[export timing] ${JSON.stringify(combined)}`);
+    return combined;
+  };
 
   try {
     const { width, height } = getExportSize(project, options.resolution);
     const audioClips = collectAudioClips(project, assetRecord(assets));
     const hasAudio = audioClips.length > 0;
 
+    const codecStart = performance.now();
     const [videoOk, audioOk] = await Promise.all([
       canEncodeVideo('avc', { width, height, frameRate: options.fps }),
       hasAudio
         ? canEncodeAudio('aac', { numberOfChannels: 2, sampleRate: 48_000 })
         : Promise.resolve(true),
     ]);
+    timing.codecCheckMs = performance.now() - codecStart;
     if (id !== runId) return;
     if (!videoOk) {
       throw new Error(
@@ -243,29 +262,66 @@ export async function startExport(rawOptions?: Partial<ExportOptions>): Promise<
 
     // Collect the source files referenced by the timeline so the worker can decode them.
     patch({ stage: '读取素材文件…', progress: 0.02 });
+    const fileReadStart = performance.now();
     const referenced = new Set<string>();
     for (const track of project.tracks) {
       for (const clip of track.clips) if (clip.assetId) referenced.add(clip.assetId);
     }
     const files: Record<string, File> = {};
-    for (const assetId of referenced) {
-      const asset = assets.find((a) => a.id === assetId);
-      if (!asset) continue;
-      let blob: Blob;
-      try {
-        blob = await runtime.getFile(assetId);
-      } catch {
-        throw new Error(`素材「${asset.name}」的源文件已丢失，请重新导入该素材。`);
-      }
-      files[assetId] = blob instanceof File ? blob : new File([blob], asset.name, { type: blob.type || asset.mimeType });
-    }
+    const assetById = new Map(assets.map((asset) => [asset.id, asset] as const));
+    await Promise.all(
+      [...referenced].map(async (assetId) => {
+        const asset = assetById.get(assetId);
+        if (!asset) return;
+        let blob: Blob;
+        try {
+          blob = await runtime.getFile(assetId);
+        } catch {
+          throw new Error(`素材「${asset.name}」的源文件已丢失，请重新导入该素材。`);
+        }
+        files[assetId] = blob instanceof File ? blob : new File([blob], asset.name, { type: blob.type || asset.mimeType });
+      }),
+    );
+    timing.fileReadMs = performance.now() - fileReadStart;
     if (id !== runId) return;
 
     // Offline audio mix (native OfflineAudioContext, same scheduling logic as preview).
     let audio: ExportStartMessage['audio'] = null;
     if (hasAudio) {
-      patch({ stage: '混合音频轨道…', progress: 0.04 });
-      const mix = await renderAudioMix(project, assetRecord(assets), runtime, durationUs, 48_000);
+      patch({ stage: '解码音频…', progress: 0.03 });
+      const audioStart = performance.now();
+      let decodeMs = 0;
+      let stretchMs = 0;
+      const timedRuntime = {
+        getAudioBuffer: async (assetId: string) => {
+          const start = performance.now();
+          try {
+            return await runtime.getAudioBuffer(assetId);
+          } finally {
+            decodeMs += performance.now() - start;
+          }
+        },
+        getStretchedBuffer: async (assetId: string, speed: number) => {
+          const start = performance.now();
+          try {
+            return await runtime.getStretchedBuffer(assetId, speed);
+          } finally {
+            stretchMs += performance.now() - start;
+          }
+        },
+      };
+      const mix = await renderAudioMix(project, assetRecord(assets), timedRuntime, durationUs, 48_000, {
+        onStage: (stage) => {
+          if (id !== runId) return;
+          if (stage === 'decode') patch({ stage: '解码音频…', progress: 0.03 });
+          else patch({ stage: '混合音频轨道…', progress: 0.045 });
+        },
+      });
+      const totalMixMs = performance.now() - audioStart;
+      timing.audioMixMs = totalMixMs;
+      timing.audioDecodeMs = decodeMs;
+      timing.audioStretchMs = stretchMs;
+      timing.audioOfflineMixMs = Math.max(0, totalMixMs - decodeMs - stretchMs);
       if (id !== runId) return;
       if (mix) {
         audio = { sampleRate: mix.sampleRate, length: mix.length, left: mix.channels[0], right: mix.channels[1] };
@@ -274,15 +330,21 @@ export async function startExport(rawOptions?: Partial<ExportOptions>): Promise<
 
     patch({ status: 'exporting', stage: '启动后台编码…', progress: 0.05 });
 
+    const workerLaunchStart = performance.now();
     worker = new Worker(new URL('../workers/export.worker.ts', import.meta.url), {
       type: 'module',
       name: 'lightcut-export',
     });
     const activeWorker = worker;
     const currentId = id;
+    let waitingForWorker = true;
 
     activeWorker.onmessage = (event: MessageEvent<ExportWorkerOut>) => {
       if (currentId !== runId) return;
+      if (waitingForWorker) {
+        waitingForWorker = false;
+        timing.workerStartupMs = performance.now() - workerLaunchStart;
+      }
       const msg = event.data;
       if (msg.type === 'progress') {
         useExportStore.getState().patch({ progress: msg.progress, stage: msg.stage });
@@ -294,37 +356,45 @@ export async function startExport(rawOptions?: Partial<ExportOptions>): Promise<
       }
       if (msg.type === 'done') {
         cleanupWorker();
-        useExportStore.getState().patch({ status: 'saving', progress: 0.99, stage: '写入文件…' });
-        void (async () => {
-          try {
-            const blob = new Blob([msg.buffer], { type: msg.mimeType || 'video/mp4' });
-            await saveExportToOpfs(options.fileName, blob).catch(() => undefined);
-            if (currentId !== runId) return;
-            const url = URL.createObjectURL(blob);
-            triggerDownload(url, options.fileName);
-            useExportStore.getState().patch({
-              status: 'done',
-              progress: 1,
-              stage: '导出完成',
-              result: {
-                fileName: options.fileName,
-                size: blob.size,
-                mimeType: msg.mimeType || 'video/mp4',
-                url,
-                durationUs,
-                width,
-                height,
-                fps: options.fps,
-              },
+        try {
+          const blob = new Blob([msg.buffer], { type: msg.mimeType || 'video/mp4' });
+          const downloadStart = performance.now();
+          const url = URL.createObjectURL(blob);
+          triggerDownload(url, options.fileName);
+          const downloadTriggerMs = performance.now() - downloadStart;
+          const combined = finishTiming(msg.timing, { downloadTriggerMs });
+          useExportStore.getState().patch({
+            status: 'done',
+            progress: 1,
+            stage: '导出完成',
+            lastTiming: combined,
+            result: {
+              fileName: options.fileName,
+              size: blob.size,
+              mimeType: msg.mimeType || 'video/mp4',
+              url,
+              durationUs,
+              width,
+              height,
+              fps: options.fps,
+            },
+          });
+          const quality = getQualityConfig(options.quality).label;
+          useEditorStore
+            .getState()
+            .showToast(`已导出 ${options.fileName}（${quality} · ${width}×${height}）`, 'success');
+
+          // Staging to OPFS happens in the background; the download does not wait for it.
+          const saveStart = performance.now();
+          void saveExportToOpfs(options.fileName, blob)
+            .catch(() => undefined)
+            .finally(() => {
+              const opfsSaveMs = performance.now() - saveStart;
+              console.debug(`[export timing] opfs save ${JSON.stringify({ fileName: options.fileName, opfsSaveMs })}`);
             });
-            const quality = getQualityConfig(options.quality).label;
-            useEditorStore
-              .getState()
-              .showToast(`已导出 ${options.fileName}（${quality} · ${width}×${height}）`, 'success');
-          } catch (error) {
-            fail(currentId, error instanceof Error ? error.message : '保存导出文件失败');
-          }
-        })();
+        } catch (error) {
+          fail(currentId, error instanceof Error ? error.message : '保存导出文件失败');
+        }
       }
     };
     activeWorker.onerror = (event) => {

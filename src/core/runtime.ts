@@ -4,6 +4,7 @@ import { US, clamp } from './time';
 import { renderImageContained, type AnyCanvas } from './render';
 import { stretchPcm } from './wsola';
 import { loadAssetFile } from './storage';
+import { SequentialVideoFrameReader } from './videoFrameReader';
 import type { AudioRuntimeProvider } from './audio';
 
 let sharedAudioContext: AudioContext | null = null;
@@ -30,11 +31,19 @@ interface LoadedVideoInput {
   track: InputVideoTrack;
 }
 
+interface ClipReaderSlot {
+  clipId: string;
+  width: number;
+  height: number;
+  reader: SequentialVideoFrameReader;
+}
+
 interface RuntimeEntry {
   filePromise?: Promise<Blob>;
   videoInputPromise?: Promise<LoadedVideoInput>;
   videoInput?: Input<BlobSource>;
   sinks: Map<string, Promise<CanvasSink>>;
+  clipReaders: Map<string, ClipReaderSlot>;
   bitmapPromise?: Promise<ImageBitmap | null>;
   bitmap?: ImageBitmap | null;
   imageFrames: Map<string, AnyCanvas>;
@@ -47,6 +56,7 @@ interface RuntimeEntry {
 function makeEntry(): RuntimeEntry {
   return {
     sinks: new Map(),
+    clipReaders: new Map(),
     imageFrames: new Map(),
     stretched: new Map(),
     warned: new Set(),
@@ -152,18 +162,53 @@ export class AssetRuntime implements AudioRuntimeProvider {
     sourceTimeUs: number,
     width: number,
     height: number,
+    clipId?: string,
   ): Promise<AnyCanvas | null> {
     const entry = this.entry(assetId);
     const asset = this.asset(assetId);
     try {
-      const sink = await this.getSink(assetId, width, height);
       const durationUs = asset?.durationUs ?? sourceTimeUs + US;
       const clampedUs = clamp(sourceTimeUs, 0, Math.max(0, durationUs - 1000));
+      if (clipId) {
+        let slot = entry.clipReaders.get(clipId);
+        if (slot && (slot.width !== width || slot.height !== height)) {
+          entry.clipReaders.delete(clipId);
+          void slot.reader.close().catch(() => undefined);
+          slot = undefined;
+        }
+        if (!slot) {
+          const { track } = await this.getLoadedVideoInput(assetId);
+          const existing = entry.clipReaders.get(clipId);
+          if (existing && existing.width === width && existing.height === height) {
+            slot = existing;
+          } else {
+            if (existing) {
+              entry.clipReaders.delete(clipId);
+              void existing.reader.close().catch(() => undefined);
+            }
+            slot = { clipId, width, height, reader: new SequentialVideoFrameReader(track, { width, height }) };
+            entry.clipReaders.set(clipId, slot);
+          }
+        }
+        return await slot.reader.getFrame(clampedUs / US);
+      }
+      const sink = await this.getSink(assetId, width, height);
       const wrapped = await sink.getCanvas(clampedUs / US);
       return (wrapped?.canvas as AnyCanvas | undefined) ?? null;
     } catch (error) {
       this.warnOnce(entry, 'video-frame', error);
       return null;
+    }
+  }
+
+  /** Closes sequential readers for clips that were not used in the latest rendered frame. */
+  releaseVideoReadersExcept(usedClipIds: ReadonlySet<string>): void {
+    for (const entry of this.entries.values()) {
+      for (const [clipId, slot] of entry.clipReaders) {
+        if (usedClipIds.has(clipId)) continue;
+        entry.clipReaders.delete(clipId);
+        void slot.reader.close().catch(() => undefined);
+      }
     }
   }
 
@@ -252,6 +297,10 @@ export class AssetRuntime implements AudioRuntimeProvider {
   disposeAsset(assetId: string): void {
     const entry = this.entries.get(assetId);
     if (!entry) return;
+    for (const slot of entry.clipReaders.values()) {
+      void slot.reader.close().catch(() => undefined);
+    }
+    entry.clipReaders.clear();
     try {
       entry.videoInput?.dispose();
     } catch {

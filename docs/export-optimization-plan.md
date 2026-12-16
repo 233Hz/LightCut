@@ -218,3 +218,39 @@
 3. **阶段 2**：渲染瘦身 → 基准 + 画面一致性验证。
 4. **阶段 3**：并行准备/保存 → 音频项目与大文件场景验证。
 5. **阶段 4**：根据计时数据决定是否实施，逐项评估收益后合入。
+
+## 7. 实施记录与实测数据
+
+实施状态：阶段 0–3 已完成；阶段 4 已用数据评估，未改动默认编码参数（`latencyMode: 'quality'`、码率档位、`hardwareAcceleration` 保持浏览器默认），避免在无硬件编码器的环境下强制 `prefer-hardware` 导致兼容性回退。
+
+主要改动：
+
+- 新增 `src/core/videoFrameReader.ts`（`SequentialVideoFrameReader`）：按 `clipId` 隔离、基于 `CanvasSink.canvases()` 的顺序读取器，复用源帧、非单调请求重置、大跨度前进 seek、异常降级 `getCanvas()`，并暴露解码帧数/重启/降级统计。
+- `renderComposition` 调用 `getVideoFrame(assetId, time, clipId)`；Worker 每帧后释放未使用读取器，结束/失败时统一关闭迭代器、dispose `Input`、关闭 `ImageBitmap`。
+- Worker 直接使用 `scratch.frame` 作为 `CanvasSource` 画布，去掉逐帧整帧 blit；`drawClipLayer` 增加无变换/无滤镜/不透明快路径；`renderComposition` 使用 `WeakMap<Project>` 缓存转场索引与视觉轨道顺序。
+- 主线程素材读取改为 `Promise.all` 并行；音频准备阶段显示「读取素材文件… / 解码音频… / 混合音频轨道…」；完成后立即触发下载并把 OPFS 写入放到后台；继续复用 runtime 的音频/变速缓存。
+- 新增 `src/engine/exportTiming.ts` 与 `scripts/bench-export.mjs`；Worker 进度与完成消息携带轻度计时字段，主线程通过 `ExportStore.lastTiming` 与 `console.debug('[export timing] ...')` 暴露。
+
+基准测试（headed Chromium 1255，Windows，`sample-media/bunny.mp4` 拼接 3 段共 30s 1080p30，`standard` 档，30s 时间线；`node scripts/bench-export.mjs --duration=30 --fps=30 --resolution=1080p --quality=standard`）：
+
+| 指标 | 优化前（基线） | 优化后 |
+| --- | --- | --- |
+| 墙钟总耗时 | 39.03 s | 6.35 s（≈6.1×） |
+| Worker 总耗时 | 38.51 s | 5.55 s |
+| `getVideoFrame` 等待（含解码） | 15.46 s | 0.20 s |
+| `renderComposition` 耗时 | 15.52 s | 0.24 s |
+| 视频编码等待 `videoSource.add` | 22.30 s | 4.99 s |
+| 音频编码耗时 | 0.38 s | 0.23 s |
+| `finalize()` 封装耗时 | 0.27 s | 0.08 s |
+| 输出帧数 / 顺序读取器解码帧数 | 900 / 900（逐帧随机 seek） | 900 / 749（≈1:1 源帧，源 25fps） |
+| 顺序读取器重启 / 随机降级次数 | — | 0 / 0 |
+| 文件大小 | 13,326,478 B | 13,326,478 B |
+| 检查点帧哈希（0.2s / 15s / 29.5s） | `a00fb6bc2c31ab42` / `767b37fcc8110ef0` / `2644ea35c38cfb73` | 与基线完全一致 |
+
+补充验证：
+
+- `npm run typecheck`、`npm run build`、`npm test` 通过（116 tests）。
+- `scripts/test-export-rich.mjs`（多轨道、转场、变速音频、文字、纯文字导出、取消）全部通过。
+- `scripts/e2e-editing.mjs` 通过。
+- 额外边界验证：2x 视频变速 + 叠化转场 + 同一素材在主轨与画中画轨道同时出现，导出 0 次读取器重启/降级、无黑帧（`blackdetect` 无检出），预览播放/跳转正常。
+- 大文件下载延迟：`done` 后立即 `createObjectURL` 并触发下载，OPFS 写入在后台执行并单独输出 `opfsSaveMs` 日志。

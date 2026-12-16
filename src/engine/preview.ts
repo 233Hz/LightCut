@@ -61,12 +61,14 @@ export class PreviewEngine {
   private startTimelineUs = 0;
   private startCtxTime = 0;
   private audioNodes: PreviewAudioNode[] = [];
+  private usedClipIds = new Set<string>();
 
   private source: RenderSource = {
-    getVideoFrame: (assetId, sourceTimeUs) => {
+    getVideoFrame: (assetId, sourceTimeUs, clipId) => {
       const scratch = this.scratch;
       if (!scratch) return Promise.resolve(null);
-      return runtime.getVideoFrame(assetId, sourceTimeUs, scratch.width, scratch.height);
+      if (clipId) this.usedClipIds.add(clipId);
+      return runtime.getVideoFrame(assetId, sourceTimeUs, scratch.width, scratch.height, clipId);
     },
     getImageFrame: (assetId) => {
       const scratch = this.scratch;
@@ -101,6 +103,8 @@ export class PreviewEngine {
     this.canvas = null;
     this.ctx = null;
     this.scratch = null;
+    runtime.releaseVideoReadersExcept(new Set());
+    this.usedClipIds.clear();
   }
 
   private cancelPlayback(): void {
@@ -167,6 +171,9 @@ export class PreviewEngine {
         } catch (error) {
           console.warn('[preview] render failed', error);
           continue;
+        } finally {
+          runtime.releaseVideoReadersExcept(this.usedClipIds);
+          this.usedClipIds.clear();
         }
         if (generation !== this.generation) continue;
         if (!this.ctx || !this.scratch) continue;
