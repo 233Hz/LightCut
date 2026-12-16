@@ -6,7 +6,7 @@ const DARK_QUERY = '(prefers-color-scheme: dark)';
 type ThemeListener = (theme: ThemeMode) => void;
 
 const listeners = new Set<ThemeListener>();
-let currentTheme: ThemeMode = 'light';
+let currentTheme: ThemeMode = 'dark';
 
 export function getStoredTheme(): ThemeMode | null {
   try {
@@ -21,7 +21,7 @@ function systemTheme(): ThemeMode {
   try {
     return window.matchMedia(DARK_QUERY).matches ? 'dark' : 'light';
   } catch {
-    return 'light';
+    return 'dark';
   }
 }
 
@@ -42,10 +42,12 @@ export function subscribeTheme(listener: ThemeListener): () => void {
 
 export function applyTheme(theme: ThemeMode): void {
   currentTheme = theme;
-  document.documentElement.dataset.theme = theme;
+  const root = document.documentElement;
+  root.dataset.theme = theme;
+  root.style.colorScheme = theme;
   document
     .querySelector('meta[name="theme-color"]')
-    ?.setAttribute('content', theme === 'dark' ? '#0d1117' : '#f6f8fa');
+    ?.setAttribute('content', theme === 'dark' ? '#0a0a0b' : '#f7f7f8');
   for (const listener of listeners) listener(theme);
 }
 
@@ -72,6 +74,6 @@ export function initTheme(): void {
       if (!getStoredTheme()) applyTheme(media.matches ? 'dark' : 'light');
     });
   } catch {
-    // matchMedia is best-effort; the static light/dark default still works.
+    // matchMedia is best-effort; the stored/default theme still works.
   }
 }

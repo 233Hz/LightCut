@@ -234,6 +234,8 @@ try {
   st = await state();
   assert(st.selClip === flowerId, 'flower clip selected');
   // scroll inspector down to speed section
+  await page.locator('.insp-tab', { hasText: '速度' }).click();
+  await page.waitForTimeout(150);
   const speedSection = page.locator('.insp-section', { hasText: '速度' }).last();
   await speedSection.scrollIntoViewIfNeeded();
   await page.waitForTimeout(200);
@@ -297,6 +299,227 @@ try {
   assert(afterReload.transitions.length === beforeReload.transitions.length, 'transitions restored after reload');
   assert(afterReload.tracks.find((t) => t.kind === 'text')?.clips.length === 1, 'text clip restored after reload');
   await shot('39-after-reload.png');
+
+  // ---- J. Clip right-click menu & clip-scoped export ----------------------
+  const menuClip = vt(afterReload).clips[0];
+  const menuClipEl = page.locator(`.tl-clip[data-clip-id="${menuClip.id}"]`);
+  // Select a different clip first so the menu proves it retargets selection.
+  await page.locator(`.tl-clip[data-clip-id="${vt(afterReload).clips[1].id}"]`).click({ position: { x: 30, y: 28 } });
+  await page.waitForTimeout(200);
+  await menuClipEl.click({ button: 'right', position: { x: 40, y: 28 } });
+  await page.waitForTimeout(250);
+  st = await state();
+  assert((await page.locator('.ctx-menu').count()) === 1, 'clip context menu opens on right click');
+  assert(st.selClip === menuClip.id, 'right-clicked main-track clip becomes selected');
+  const menuText = await page.locator('.ctx-menu').innerText();
+  for (const label of ['导出所选片段', '在播放头处分割', '复制片段', '与下一片段添加叠化', '波纹删除', '删除片段']) {
+    assert(menuText.includes(label), `clip context menu contains "${label}"`);
+  }
+  await shot('40-clip-context-menu.png');
+
+  // Export the right-clicked clip through the menu.
+  await page.locator('.ctx-item', { hasText: '导出所选片段' }).click();
+  await page.waitForTimeout(400);
+  const exportState = await page.evaluate(() => {
+    const s = window.__lightcut.useExportStore.getState();
+    return { dialogOpen: s.dialogOpen, scope: s.scope, targetClipId: s.targetClipId, fileName: s.options?.fileName };
+  });
+  assert(exportState.dialogOpen && exportState.scope === 'clip', 'context menu export opens clip-scoped dialog');
+  assert(exportState.targetClipId === menuClip.id, `clip export targets the right-clicked clip (got ${exportState.targetClipId})`);
+  const activeScope = await page.locator('.export-form .option-card.active').first().innerText();
+  assert(activeScope.includes('当前所选片段'), 'export dialog highlights "当前所选片段" scope');
+  await shot('41-context-clip-export.png');
+  await page.locator('.export-form .modal-actions .btn-ghost', { hasText: '取消' }).click();
+  await page.waitForTimeout(300);
+  assert((await page.locator('.modal.export-modal').count()) === 0, 'clip export dialog closes via cancel');
+
+  // Duplicate through the menu, then undo.
+  const beforeDup = await state();
+  await menuClipEl.click({ button: 'right', position: { x: 40, y: 28 } });
+  await page.waitForTimeout(200);
+  await page.locator('.ctx-item', { hasText: '复制片段' }).click();
+  await page.waitForTimeout(350);
+  st = await state();
+  assert(vt(st).clips.length === vt(beforeDup).clips.length + 1, 'context menu duplicate adds a clip');
+  assert(st.selClip && st.selClip !== menuClip.id, 'duplicated clip becomes selected');
+  await page.locator('.topbar .icon-btn[title^="撤销"]').click();
+  await page.waitForTimeout(350);
+  st = await state();
+  assert(vt(st).clips.length === vt(beforeDup).clips.length, 'undo restored clip count after context duplicate');
+
+  // Escape closes the menu without triggering timeline actions.
+  await menuClipEl.click({ button: 'right', position: { x: 40, y: 28 } });
+  await page.waitForTimeout(200);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(250);
+  st = await state();
+  assert((await page.locator('.ctx-menu').count()) === 0, 'Escape closes clip context menu');
+  assert(vt(st).clips.length === vt(beforeDup).clips.length, 'closing menu does not change the timeline');
+
+  // ---- K. Light/dark theme toggle & persistence ----------------------------
+  const setTheme = async (target) => {
+    for (let i = 0; i < 2; i++) {
+      const cur = await page.evaluate(() => document.documentElement.dataset.theme);
+      if (cur === target) return cur;
+      await page.locator('.theme-toggle').click();
+      await page.waitForTimeout(250);
+    }
+    return page.evaluate(() => document.documentElement.dataset.theme);
+  };
+  assert((await setTheme('dark')) === 'dark', 'dark theme available');
+  await shot('42-theme-dark.png');
+  assert((await setTheme('light')) === 'light', 'light theme available via toggle');
+  const lightInfo = await page.evaluate(() => ({
+    stored: localStorage.getItem('lightcut-theme'),
+    meta: document.querySelector('meta[name="theme-color"]')?.getAttribute('content'),
+    bg: getComputedStyle(document.body).backgroundColor,
+    scheme: document.documentElement.style.colorScheme,
+  }));
+  assert(lightInfo.stored === 'light' && lightInfo.bg === 'rgb(247, 247, 248)', 'light theme stores choice and applies light ground', lightInfo);
+  assert(lightInfo.meta === '#f7f7f8' && lightInfo.scheme === 'light', 'light theme updates meta and color-scheme');
+  await shot('43-theme-light.png');
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForFunction(() => window.__lightcut?.useEditorStore.getState().hydrated, null, { timeout: 15000 });
+  await page.waitForTimeout(500);
+  assert((await page.evaluate(() => document.documentElement.dataset.theme)) === 'light', 'light theme persists across reload');
+  assert((await setTheme('dark')) === 'dark', 'can toggle back to dark theme');
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForFunction(() => window.__lightcut?.useEditorStore.getState().hydrated, null, { timeout: 15000 });
+  await page.waitForTimeout(400);
+  assert((await page.evaluate(() => document.documentElement.dataset.theme)) === 'dark', 'dark theme persists across reload');
+
+  // ---- L. Drag clips to reorder on the track -------------------------------
+  assert(
+    await page.evaluate(() =>
+      Array.from(document.querySelectorAll('.tl-clip.kind-video .clip-name')).every(
+        (el) => getComputedStyle(el).display === 'none',
+      ),
+    ),
+    'video clips hide filename titles on the timeline',
+  );
+  const beforeDrag = await state();
+  const dragClips = vt(beforeDrag).clips;
+  assert(dragClips.length >= 2, 'track has at least two clips to reorder');
+  const [firstDragClip, secondDragClip] = dragClips;
+  const firstBox = await page.locator(`.tl-clip[data-clip-id="${firstDragClip.id}"]`).boundingBox();
+  const secondBox = await page.locator(`.tl-clip[data-clip-id="${secondDragClip.id}"]`).boundingBox();
+  assert(Boolean(firstBox && secondBox), 'clip elements visible before drag');
+  if (firstBox && secondBox) {
+    const startX = firstBox.x + Math.min(30, firstBox.width / 2);
+    const y = firstBox.y + firstBox.height / 2;
+    const dx = secondBox.x + secondBox.width / 2 - (firstBox.x + firstBox.width / 2) + 24;
+    await page.mouse.move(startX, y);
+    await page.mouse.down();
+    await page.mouse.move(startX + 8, y, { steps: 2 });
+    for (let i = 1; i <= 16; i++) {
+      await page.mouse.move(startX + (dx * i) / 16, y);
+      await page.waitForTimeout(12);
+    }
+    const midDragBox = await page.locator(`.tl-clip[data-clip-id="${firstDragClip.id}"]`).boundingBox();
+    assert(
+      Boolean(midDragBox) && Math.abs(midDragBox.x - (firstBox.x + dx)) < 2,
+      'dragged clip floats with the pointer while neighbours reorder',
+    );
+    assert((await page.locator('.tl-clip.dragging').count()) === 1, 'held clip carries the dragging state');
+    await page.mouse.up();
+    await page.waitForTimeout(350);
+    assert(
+      (await page.locator('.tl-clip.dragging, .tl-clip.settling, .tl-lane.drag-active').count()) === 0,
+      'drag visuals clear after the clip settles back into its slot',
+    );
+    const afterDrag = await state();
+    const reordered = vt(afterDrag).clips;
+    const expectedOrder = [secondDragClip.id, firstDragClip.id, ...dragClips.slice(2).map((c) => c.id)].join('|');
+    assert(reordered.map((c) => c.id).join('|') === expectedOrder, 'dragging a clip past its neighbour moves it after that clip');
+    assert(
+      reordered.every((c) => c.dur === dragClips.find((before) => before.id === c.id).dur),
+      'reorder keeps every clip duration',
+    );
+    const totalEnd = (clips) => Math.max(...clips.map((c) => c.start + c.dur));
+    assert(Math.abs(totalEnd(reordered) - totalEnd(dragClips)) < 0.01, 'reorder preserves the track end time');
+    assert(
+      reordered.every((c, i) => i === 0 || reordered[i - 1].start + reordered[i - 1].dur <= c.start + 0.001),
+      'reordered clips do not overlap',
+    );
+    assert(afterDrag.past === beforeDrag.past + 1, 'drag reorder adds one undo step');
+    await shot('44-reorder-after-drag.png');
+    await page.locator('.topbar .icon-btn[title^="撤销"]').click();
+    await page.waitForTimeout(350);
+    const afterUndo = await state();
+    assert(
+      JSON.stringify(vt(afterUndo).clips.map((c) => [c.id, c.start])) ===
+        JSON.stringify(dragClips.map((c) => [c.id, c.start])),
+      'undo restores the pre-drag clip order and positions',
+    );
+  }
+
+  // ---- M. Audio track clips reorder the same way ----------------------------
+  await page.locator('.asset-card', { hasText: 'horse.mp3' }).dblclick();
+  await page.waitForTimeout(500);
+  const audioBefore = await state();
+  const audioClips = audioBefore.tracks.find((t) => t.kind === 'audio').clips;
+  assert(audioClips.length >= 2, 'audio track has at least two clips to reorder');
+  const [audioFirst, audioSecond] = audioClips;
+  const audioFirstBox = await page.locator(`.tl-clip[data-clip-id="${audioFirst.id}"]`).boundingBox();
+  const audioSecondBox = await page.locator(`.tl-clip[data-clip-id="${audioSecond.id}"]`).boundingBox();
+  assert(Boolean(audioFirstBox && audioSecondBox), 'audio clip elements visible before drag');
+  if (audioFirstBox && audioSecondBox) {
+    const startX = audioFirstBox.x + Math.min(30, audioFirstBox.width / 2);
+    const y = audioFirstBox.y + audioFirstBox.height / 2;
+    const dx = audioSecondBox.x + audioSecondBox.width / 2 - (audioFirstBox.x + audioFirstBox.width / 2) + 24;
+    await page.mouse.move(startX, y);
+    await page.mouse.down();
+    await page.mouse.move(startX + 8, y, { steps: 2 });
+    for (let i = 1; i <= 16; i++) {
+      await page.mouse.move(startX + (dx * i) / 16, y);
+      await page.waitForTimeout(12);
+    }
+    await page.mouse.up();
+    await page.waitForTimeout(350);
+    const audioAfter = await state();
+    const audioReordered = audioAfter.tracks.find((t) => t.kind === 'audio').clips;
+    const expectedAudio = [audioSecond.id, audioFirst.id, ...audioClips.slice(2).map((c) => c.id)].join('|');
+    assert(audioReordered.map((c) => c.id).join('|') === expectedAudio, 'dragging an audio clip past its neighbour reorders the audio track');
+    assert(audioAfter.past === audioBefore.past + 1, 'audio drag reorder adds one undo step');
+    await shot('45-audio-reorder-after-drag.png');
+    await page.locator('.topbar .icon-btn[title^="撤销"]').click();
+    await page.waitForTimeout(350);
+    const audioUndo = await state();
+    const audioUndone = audioUndo.tracks.find((t) => t.kind === 'audio').clips;
+    assert(
+      JSON.stringify(audioUndone.map((c) => [c.id, c.start])) === JSON.stringify(audioClips.map((c) => [c.id, c.start])),
+      'undo restores the pre-drag audio clip order and positions',
+    );
+  }
+
+  // ---- N. Wheel over the tracks pans the timeline horizontally ---------------
+  const wheelStart = await page.evaluate(() => {
+    const scroller = document.querySelector('.tl-scroll');
+    const lane = document.querySelector('.tl-lane.lane-video').getBoundingClientRect();
+    return {
+      scrollLeft: scroller.scrollLeft,
+      overflow: scroller.scrollWidth - scroller.clientWidth,
+      x: lane.x + Math.min(300, lane.width / 2),
+      y: lane.y + lane.height / 2,
+      zoom: window.__lightcut.useEditorStore.getState().zoom,
+    };
+  });
+  assert(wheelStart.overflow > 200, 'timeline has horizontal room to scroll');
+  if (wheelStart.overflow > 200) {
+    await page.mouse.move(wheelStart.x, wheelStart.y);
+    await page.mouse.wheel(0, 300);
+    await page.waitForTimeout(200);
+    const scrolledForward = await page.evaluate(() => document.querySelector('.tl-scroll').scrollLeft);
+    assert(scrolledForward > wheelStart.scrollLeft, 'wheel down over a track slides the clips forward');
+    await page.mouse.wheel(0, -150);
+    await page.waitForTimeout(200);
+    const scrolledBack = await page.evaluate(() => document.querySelector('.tl-scroll').scrollLeft);
+    assert(scrolledBack < scrolledForward, 'wheel up over a track slides the clips backward');
+    assert(
+      (await page.evaluate(() => window.__lightcut.useEditorStore.getState().zoom)) === wheelStart.zoom,
+      'plain wheel pans horizontally without changing timeline zoom',
+    );
+  }
 } catch (err) {
   console.log('SCRIPT ERROR:', err.stack || err);
   process.exitCode = 1;

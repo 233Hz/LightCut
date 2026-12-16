@@ -1,5 +1,6 @@
 /* ==========================================================================
-   LightCut · dialogs, export flow, drop overlay
+   LightCut · dialogs, export flow, drop overlay — Linear style flyouts
+   Panel fills, 1px hairline borders, flyout shadow only, 150ms motion max.
    ========================================================================== */
 
 .modal-backdrop {
@@ -9,8 +10,10 @@
   display: grid;
   place-items: center;
   padding: 24px;
-  background: var(--gh-modal-backdrop);
-  animation: fadeIn 80ms ease-out;
+  background: var(--backdrop);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  animation: fadeIn 120ms var(--ease);
 }
 
 .modal {
@@ -19,10 +22,12 @@
   display: flex;
   flex-direction: column;
   border-radius: var(--radius-cards);
-  background: var(--color-white);
-  border: 1px solid var(--color-border-grey);
-  box-shadow: var(--gh-overlay-shadow);
-  animation: fadeIn 80ms ease-out;
+  background: var(--modal-bg);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-flyout);
+  animation: fadeIn 120ms var(--ease);
   overflow: hidden;
 }
 .modal-head {
@@ -32,19 +37,19 @@
   justify-content: space-between;
   gap: 16px;
   padding: 16px 20px;
-  border-bottom: 1px solid var(--gh-hairline);
+  border-bottom: 1px solid var(--border-subtle);
 }
 .modal-title {
   font-size: 16px;
   font-weight: var(--font-weight-semibold);
   line-height: 1.4;
-  letter-spacing: 0;
-  color: var(--color-ink);
+  letter-spacing: -0.01em;
+  color: var(--text-1);
 }
 .modal-sub {
   margin-top: 4px;
   font-size: 12px;
-  color: var(--color-muted-grey);
+  color: var(--text-3);
 }
 .modal-actions {
   display: flex;
@@ -55,20 +60,63 @@
 
 /* ---- Export form --------------------------------------------------------- */
 
+.export-form-modal {
+  width: min(880px, 100%);
+}
 .export-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  min-height: 0;
+  overflow: hidden;
+}
+.export-main {
+  min-width: 0;
   padding: 20px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
+.export-side {
+  min-width: 0;
+  padding: 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border-left: 1px solid var(--border-subtle);
+  background: var(--surface-faint);
+}
+.export-side .export-summary {
+  padding: 12px;
+}
+.export-side .summary-row {
+  align-items: flex-start;
+  font-size: 11px;
+}
+.export-side .summary-row strong {
+  font-size: 11px;
+  line-height: 1.45;
+}
+.export-side .summary-row.total strong {
+  font-size: 13px;
+}
+.export-side .modal-actions {
+  margin-top: auto;
+  padding-top: 4px;
+}
+.export-side .modal-actions .btn {
+  flex: 1;
+  min-width: 0;
+  padding: 0 10px;
+}
 .field.block {
   gap: 8px;
 }
 .field.block > span {
   font-size: 12px;
-  font-weight: var(--font-weight-semibold);
-  color: var(--color-muted-grey);
+  font-weight: var(--font-weight-medium);
+  color: var(--text-2);
   letter-spacing: 0.02em;
 }
 .option-row {
@@ -88,15 +136,15 @@
   padding: 12px 16px;
   border-radius: var(--radius-cards);
   text-align: left;
-  background: var(--color-canvas-grey);
-  border: 1px solid var(--color-border-grey);
-  transition: background-color 80ms ease-out, border-color 80ms ease-out;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  transition: background-color var(--duration) var(--ease), border-color var(--duration) var(--ease);
 }
 .option-card:hover:not(:disabled) {
-  background: var(--color-white);
+  background: var(--surface-hover);
 }
 .option-card:disabled {
-  opacity: 0.5;
+  opacity: 0.4;
   cursor: not-allowed;
 }
 .option-card .option-sub {
@@ -107,8 +155,8 @@
   padding-right: 8px;
 }
 .option-card.active {
-  background: var(--gh-blue-soft);
-  border-color: var(--color-link-blue);
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
 }
 .option-card.active::after {
   content: '';
@@ -118,22 +166,22 @@
   width: 6px;
   height: 6px;
   border-radius: var(--radius-pills);
-  background: var(--color-link-blue);
+  background: var(--color-indigo);
 }
 .option-title {
   font-size: 13px;
   font-weight: var(--font-weight-medium);
-  color: var(--color-ink);
+  color: var(--text-1);
 }
 .option-sub {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-variant-numeric: tabular-nums lining-nums;
   font-size: 11px;
-  color: var(--color-muted-grey);
+  color: var(--text-3);
 }
 .option-hint {
   font-size: 11px;
-  color: var(--color-muted-grey);
+  color: var(--text-3);
   line-height: 1.45;
   padding-right: 8px;
 }
@@ -141,7 +189,8 @@
 .export-summary {
   padding: 16px;
   border-radius: var(--radius-cards);
-  background: var(--color-canvas-grey);
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -152,22 +201,22 @@
   justify-content: space-between;
   gap: 12px;
   font-size: 12px;
-  color: var(--color-muted-grey);
+  color: var(--text-3);
 }
 .summary-row strong {
   font-weight: var(--font-weight-medium);
-  color: var(--color-ink);
+  color: var(--text-2);
   text-align: right;
 }
 .summary-row.total {
   margin-top: 4px;
   padding-top: 8px;
-  border-top: 1px solid var(--color-border-grey);
-  color: var(--color-ink);
+  border-top: 1px solid var(--border);
+  color: var(--text-1);
 }
 .summary-row.total strong {
-  color: var(--color-ink);
-  font-family: var(--font-mono);
+  color: var(--text-1);
+  font-family: var(--font-sans);
   font-variant-numeric: tabular-nums lining-nums;
   font-size: 13px;
   font-weight: var(--font-weight-semibold);
@@ -177,13 +226,13 @@
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 8px 16px;
+  padding: 8px 12px;
   border-radius: var(--radius-cards);
-  border: 1px solid var(--gh-danger-line);
+  border: 1px solid var(--danger-line);
   font-size: 12px;
   line-height: 1.5;
-  color: var(--color-danger);
-  background: var(--gh-danger-soft);
+  color: var(--color-red);
+  background: var(--danger-soft);
   word-break: break-word;
   user-select: text;
 }
@@ -198,15 +247,31 @@
   margin: 0;
   font-size: 12px;
   line-height: 1.5;
-  color: var(--color-muted-grey);
+  color: var(--text-3);
 }
 .export-note svg {
   flex-shrink: 0;
   margin-top: 2px;
-  color: var(--color-muted-grey);
+  color: var(--text-4);
 }
-.export-form .modal-actions {
-  margin-top: 0;
+@media (max-width: 760px) {
+  .export-form {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+  }
+  .export-main,
+  .export-side {
+    overflow: visible;
+  }
+  .export-side {
+    border-left: none;
+    border-top: 1px solid var(--border-subtle);
+    background: transparent;
+  }
+  .export-side .modal-actions {
+    margin-top: 4px;
+  }
 }
 
 /* ---- Export progress ----------------------------------------------------- */
@@ -214,7 +279,7 @@
 .export-progress,
 .export-done {
   padding: 24px;
-  animation: fadeIn 80ms ease-out;
+  animation: fadeIn 120ms var(--ease);
 }
 .ep-head {
   display: flex;
@@ -228,35 +293,35 @@
   gap: 8px;
   font-size: 13px;
   font-weight: var(--font-weight-semibold);
-  color: var(--color-ink);
+  color: var(--text-1);
 }
 .ep-title svg {
-  color: var(--color-link-blue);
+  color: var(--color-indigo);
 }
 .ep-pct {
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 18px;
   font-variant-numeric: tabular-nums lining-nums;
   font-weight: var(--font-weight-semibold);
   letter-spacing: -0.01em;
-  color: var(--color-ink);
+  color: var(--text-1);
 }
 .progress-bar {
   height: 6px;
   border-radius: var(--radius-pills);
-  background: var(--color-border-grey);
+  background: var(--progress-track);
   overflow: hidden;
 }
 .progress-fill {
   height: 100%;
   border-radius: var(--radius-pills);
-  background: var(--gh-blue-solid);
+  background: var(--color-indigo);
   transition: width 80ms linear;
 }
 .ep-stage {
   margin-top: 12px;
   font-size: 12px;
-  color: var(--color-muted-grey);
+  color: var(--text-3);
   min-height: 18px;
 }
 .ep-note {
@@ -266,15 +331,16 @@
   margin-top: 16px;
   padding: 12px 16px;
   border-radius: var(--radius-cards);
+  border: 1px solid var(--border-subtle);
   font-size: 12px;
   line-height: 1.5;
-  color: var(--color-muted-grey);
-  background: var(--color-canvas-grey);
+  color: var(--text-3);
+  background: var(--surface);
 }
 .ep-note svg {
   flex-shrink: 0;
   margin-top: 2px;
-  color: var(--color-muted-grey);
+  color: var(--text-4);
 }
 
 /* ---- Export done --------------------------------------------------------- */
@@ -291,21 +357,23 @@
   border-radius: var(--radius-pills);
   display: grid;
   place-items: center;
-  color: var(--color-success);
-  background: var(--gh-success-soft);
+  color: var(--color-green);
+  background: var(--green-soft);
+  border: 1px solid var(--green-line);
   margin-bottom: 12px;
 }
 .done-title {
   font-size: 16px;
   font-weight: var(--font-weight-semibold);
-  color: var(--color-ink);
+  letter-spacing: -0.01em;
+  color: var(--text-1);
 }
 .done-file {
   margin-top: 4px;
   max-width: 100%;
-  font-family: var(--font-mono);
+  font-family: var(--font-sans);
   font-size: 12px;
-  color: var(--color-muted-grey);
+  color: var(--text-3);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -318,14 +386,14 @@
   margin-top: 12px;
 }
 .done-meta .meta-chip {
-  color: var(--color-muted-grey);
-  background: var(--color-canvas-grey);
+  color: var(--text-3);
+  background: var(--surface);
 }
 .done-note {
   margin: 12px 0 0;
   font-size: 12px;
   line-height: 1.5;
-  color: var(--color-muted-grey);
+  color: var(--text-3);
   max-width: 380px;
 }
 .export-done .modal-actions {
@@ -341,9 +409,11 @@
   z-index: 100;
   display: grid;
   place-items: center;
-  background: var(--gh-drop-backdrop);
+  background: var(--backdrop);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
   pointer-events: none;
-  animation: fadeIn 80ms ease-out;
+  animation: fadeIn 120ms var(--ease);
 }
 .drop-card {
   display: flex;
@@ -352,23 +422,26 @@
   gap: 4px;
   padding: 24px 32px;
   border-radius: var(--radius-cards);
-  color: var(--color-ink);
-  background: var(--color-white);
-  border: 1px dashed var(--color-link-blue);
-  box-shadow: var(--gh-overlay-shadow);
+  color: var(--text-1);
+  background: var(--drop-card-bg);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px dashed var(--accent-line);
+  box-shadow: var(--shadow-flyout);
 }
 .drop-card > svg {
-  color: var(--color-link-blue);
+  color: var(--color-indigo);
   margin-bottom: 8px;
 }
 .drop-title {
   font-size: 16px;
   font-weight: var(--font-weight-semibold);
-  color: var(--color-ink);
+  letter-spacing: -0.01em;
+  color: var(--text-1);
 }
 .drop-sub {
   font-size: 12px;
-  color: var(--color-muted-grey);
+  color: var(--text-3);
 }
 
 @media (max-width: 1040px) {

@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent as ReactDragEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import {
   ArrowLeftToLine,
   Copy,
@@ -23,12 +31,13 @@ import clsx from 'clsx';
 import type { Asset, Clip, Track, Transition } from '../core/types';
 import { TRANSITION_LABELS } from '../core/types';
 import { US, clamp } from '../core/time';
-import { getProjectDuration } from '../core/project';
+import { getProjectDuration, reorderTargetIndex } from '../core/project';
 import { previewEngine } from '../engine/preview';
 import { useClock } from '../engine/clock';
 import { useExportStore } from '../engine/exporter';
 import { useEditorStore } from '../store/editor';
 import { ASSET_MIME } from './dnd';
+import { ClipContextMenu } from './ClipContextMenu';
 import { useElementSize } from './hooks';
 import { isZoomGesture, zoomFactorFromWheel } from './zoom';
 
@@ -145,6 +154,14 @@ interface TrimSession {
   dragging: boolean;
 }
 
+interface DragView {
+  clipId: string;
+  /** `drag`: floating under the pointer. `settle`: easing back into its committed slot. */
+  phase: 'drag' | 'settle';
+  /** Timeline position the pointer is holding the clip at. */
+  ghostStartUs: number;
+}
+
 export function Timeline() {
   const project = useEditorStore((s) => s.project);
   const assets = useEditorStore((s) => s.assets);
@@ -154,6 +171,16 @@ export function Timeline() {
   const snapEnabled = useEditorStore((s) => s.snapEnabled);
   const [scrollRef, size] = useElementSize<HTMLDivElement>();
   const [dropTrackId, setDropTrackId] = useState<string | null>(null);
+  const [dragView, setDragView] = useState<DragView | null>(null);
+  const settleTimerRef = useRef<number | null>(null);
+  const [clipMenu, setClipMenu] = useState<{ clipId: string; x: number; y: number } | null>(null);
+
+  useEffect(
+    () => () => {
+      if (settleTimerRef.current !== null) window.clearTimeout(settleTimerRef.current);
+    },
+    [],
+  );
 
   const assetById = useMemo(() => {
     const map = new Map<string, Asset>();
@@ -186,24 +213,34 @@ export function Timeline() {
     el.scrollLeft = Math.max(0, tSec * pxPerSec + HEAD_W - viewX);
   }, [pxPerSec, scrollRef]);
 
-  // ---- Ctrl/⌘ + wheel zooms the timeline instead of the browser page ----
+  // ---- Wheel: Ctrl/⌘ + wheel zooms; plain wheel pans the timeline horizontally ----
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
-      if (!isZoomGesture(e)) return;
+      if (isZoomGesture(e)) {
+        e.preventDefault();
+        const store = useEditorStore.getState();
+        const current = store.zoom;
+        const next = clamp(Math.round(current * zoomFactorFromWheel(e)), 16, 260);
+        if (next === current) return;
+        const rect = el.getBoundingClientRect();
+        const viewX = e.clientX - rect.left;
+        wheelAnchorRef.current = {
+          timeSec: (viewX + el.scrollLeft - HEAD_W) / current,
+          viewX,
+        };
+        store.setZoom(next);
+        return;
+      }
+      // Plain wheel / trackpad scroll slides the clips forward and back under the viewport.
+      // A vertical wheel is treated as horizontal scrolling, matching CapCut's timeline feel.
+      const axis = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      const px = e.deltaMode === 1 ? axis * 16 : e.deltaMode === 2 ? axis * 400 : axis;
+      const hasHorizontalOverflow = el.scrollWidth > el.clientWidth + 1;
+      if (!hasHorizontalOverflow || px === 0) return;
       e.preventDefault();
-      const store = useEditorStore.getState();
-      const current = store.zoom;
-      const next = clamp(Math.round(current * zoomFactorFromWheel(e)), 16, 260);
-      if (next === current) return;
-      const rect = el.getBoundingClientRect();
-      const viewX = e.clientX - rect.left;
-      wheelAnchorRef.current = {
-        timeSec: (viewX + el.scrollLeft - HEAD_W) / current,
-        viewX,
-      };
-      store.setZoom(next);
+      el.scrollLeft += px;
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
@@ -291,70 +328,153 @@ export function Timeline() {
     if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest('.clip-handle')) return;
     e.stopPropagation();
+    // A new press interrupts any settle animation left over from the previous drag.
+    if (settleTimerRef.current !== null) {
+      window.clearTimeout(settleTimerRef.current);
+      settleTimerRef.current = null;
+    }
+    setDragView((v) => (v && v.phase === 'settle' ? null : v));
     const store = useEditorStore.getState();
     store.selectClip(clip.id);
     const laneEl = (e.currentTarget as HTMLElement).closest('.tl-lane') as HTMLElement | null;
     if (!laneEl) return;
     const laneRect = laneEl.getBoundingClientRect();
+    const startScrollLeft = scrollRef.current?.scrollLeft ?? 0;
     const startClientX = e.clientX;
     const startClientY = e.clientY;
     const startUs0 = clip.startUs;
     const durUs = clip.durationUs;
+    // Snapshot the track layout once so reorder decisions stay stable while clips swap.
+    const dragTrack = store.project.tracks.find((t) => t.clips.some((c) => c.id === clip.id));
+    const layout = dragTrack
+      ? [...dragTrack.clips]
+          .sort((a, b) => a.startUs - b.startUs)
+          .map((c) => ({ id: c.id, startUs: c.startUs, durationUs: c.durationUs }))
+      : [];
+    const originalIndex = Math.max(0, layout.findIndex((c) => c.id === clip.id));
+    let reorderIndex = originalIndex;
     let dragging = false;
-    let lastClientX = e.clientX;
+    let latestClientX = e.clientX;
+    let ghostStartUs = startUs0;
+    let rafId = 0;
+
+    /** Drive the floating clip from the pointer; swaps trigger when it reaches a neighbour. */
+    const updateDrag = (clientX: number) => {
+      const scrolled = (scrollRef.current?.scrollLeft ?? startScrollLeft) - startScrollLeft;
+      const dxUs = ((clientX - startClientX + scrolled) / pxPerSec) * US;
+      const rawGhost = Math.max(0, startUs0 + dxUs);
+      const targetIndex = layout.length ? reorderTargetIndex(layout, clip.id, rawGhost) : originalIndex;
+      if (targetIndex >= 0 && targetIndex !== reorderIndex) {
+        useEditorStore.getState().reorderClipLive(clip.id, targetIndex);
+        reorderIndex = targetIndex;
+      }
+      let shownGhost = rawGhost;
+      if (reorderIndex === originalIndex) {
+        // Inside its own gap the clip still snaps to edges / the playhead.
+        const state = useEditorStore.getState();
+        if (state.snapEnabled) {
+          const targets = collectSnapTargets(clip.id);
+          const threshold = (8 / pxPerSec) * US;
+          let best = rawGhost;
+          let bestDist = threshold;
+          for (const target of targets) {
+            const dStart = Math.abs(rawGhost - target);
+            if (dStart < bestDist) {
+              bestDist = dStart;
+              best = target;
+            }
+            const dEnd = Math.abs(rawGhost + durUs - target);
+            if (dEnd < bestDist) {
+              bestDist = dEnd;
+              best = target - durUs;
+            }
+          }
+          shownGhost = Math.max(0, best);
+        }
+      }
+      ghostStartUs = Math.round(shownGhost);
+      setDragView({ clipId: clip.id, phase: 'drag', ghostStartUs });
+    };
+
+    /** Gently scroll the timeline when the pointer is held near a viewport edge. */
+    const tickAutoScroll = () => {
+      if (!dragging) return;
+      const el = scrollRef.current;
+      if (el) {
+        const rect = el.getBoundingClientRect();
+        const leftEdge = rect.left + HEAD_W + 44;
+        const rightEdge = rect.right - 44;
+        let speed = 0;
+        if (latestClientX < leftEdge) speed = -clamp((leftEdge - latestClientX) / 44, 0, 1) * 14;
+        else if (latestClientX > rightEdge) speed = clamp((latestClientX - rightEdge) / 44, 0, 1) * 14;
+        if (speed !== 0) {
+          const before = el.scrollLeft;
+          el.scrollLeft = Math.max(0, before + speed);
+          if (el.scrollLeft !== before) updateDrag(latestClientX);
+        }
+      }
+      rafId = requestAnimationFrame(tickAutoScroll);
+    };
+
+    /** Animate the released clip from the pointer position into its committed slot. */
+    const settleIntoSlot = () => {
+      const track = useEditorStore.getState().project.tracks.find((t) => t.clips.some((c) => c.id === clip.id));
+      const committedUs = track?.clips.find((c) => c.id === clip.id)?.startUs;
+      if (committedUs === undefined || Math.abs(committedUs - ghostStartUs) < 1000) {
+        setDragView(null);
+        return;
+      }
+      setDragView({ clipId: clip.id, phase: 'settle', ghostStartUs });
+      settleTimerRef.current = window.setTimeout(() => {
+        settleTimerRef.current = null;
+        setDragView((v) => (v && v.clipId === clip.id && v.phase === 'settle' ? null : v));
+      }, 190);
+    };
 
     const move = (ev: PointerEvent) => {
-      lastClientX = ev.clientX;
+      latestClientX = ev.clientX;
       const dx = ev.clientX - startClientX;
       const dy = ev.clientY - startClientY;
       if (!dragging) {
         if (Math.abs(dx) < 4 || Math.abs(dx) < Math.abs(dy)) return;
         dragging = true;
         store.beginGesture();
+        rafId = requestAnimationFrame(tickAutoScroll);
       }
+      updateDrag(ev.clientX);
+    };
+
+    const finishDrag = () => {
       const state = useEditorStore.getState();
-      let rawStart = Math.max(0, startUs0 + (dx / pxPerSec) * US);
-      if (state.snapEnabled) {
-        const targets = collectSnapTargets(clip.id);
-        const threshold = (8 / pxPerSec) * US;
-        let best = rawStart;
-        let bestDist = threshold;
-        for (const target of targets) {
-          const dStart = Math.abs(rawStart - target);
-          if (dStart < bestDist) {
-            bestDist = dStart;
-            best = target;
-          }
-          const dEnd = Math.abs(rawStart + durUs - target);
-          if (dEnd < bestDist) {
-            bestDist = dEnd;
-            best = target - durUs;
-          }
-        }
-        rawStart = Math.max(0, best);
-      }
-      state.moveClipLive(clip.id, Math.round(rawStart));
+      // Staying in the original slot commits the free position inside its gap;
+      // swapped slots are already stored in the project.
+      if (reorderIndex === originalIndex) state.moveClipLive(clip.id, ghostStartUs);
+      state.endGesture();
+      settleIntoSlot();
     };
 
     const cleanup = () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       window.removeEventListener('pointercancel', cancel);
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
     };
     const up = (ev: PointerEvent) => {
       cleanup();
       if (dragging) {
-        useEditorStore.getState().endGesture();
+        finishDrag();
         return;
       }
       // Simple click: select and move the playhead to the clicked position inside the clip.
       const time = clamp(((ev.clientX - laneRect.left) / pxPerSec) * US, clip.startUs, clip.startUs + clip.durationUs - 1);
       previewEngine.seekTo(time);
-      void lastClientX;
     };
     const cancel = () => {
       cleanup();
-      if (dragging) useEditorStore.getState().endGesture();
+      if (dragging) finishDrag();
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
@@ -399,6 +519,14 @@ export function Timeline() {
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
     window.addEventListener('pointercancel', up);
+  };
+
+  // ---- Clip context menu -------------------------------------------------
+  const openClipMenu = (e: ReactMouseEvent<HTMLDivElement>, clip: Clip) => {
+    e.preventDefault();
+    e.stopPropagation();
+    useEditorStore.getState().selectClip(clip.id);
+    setClipMenu({ clipId: clip.id, x: e.clientX, y: e.clientY });
   };
 
   // ---- Drag & drop assets onto lanes ------------------------------------
@@ -618,6 +746,7 @@ export function Timeline() {
                     `lane-${track.kind}`,
                     dropTrackId === track.id && 'drop-target',
                     (laneHidden || laneMuted) && 'flag-off',
+                    dragView && 'drag-active',
                   )}
                   style={{ width: contentWidth, height: ROW_H }}
                   data-track-id={track.id}
@@ -628,7 +757,10 @@ export function Timeline() {
                 >
                   {track.clips.map((clip) => {
                     const asset = clip.assetId ? assetById.get(clip.assetId) : undefined;
-                    const left = (clip.startUs / US) * pxPerSec;
+                    const activeDrag = dragView && dragView.clipId === clip.id ? dragView : null;
+                    const dragging = activeDrag?.phase === 'drag';
+                    const settling = activeDrag?.phase === 'settle';
+                    const left = dragging ? (activeDrag.ghostStartUs / US) * pxPerSec : (clip.startUs / US) * pxPerSec;
                     const width = Math.max(8, (clip.durationUs / US) * pxPerSec);
                     const selected = selectedClipId === clip.id;
                     const hasThumb = Boolean(asset?.thumbnail) && (clip.kind === 'video' || clip.kind === 'image');
@@ -641,11 +773,18 @@ export function Timeline() {
                     return (
                       <div
                         key={clip.id}
-                        className={clsx('tl-clip', `kind-${clip.kind}`, selected && 'selected')}
+                        className={clsx(
+                          'tl-clip',
+                          `kind-${clip.kind}`,
+                          selected && 'selected',
+                          dragging && 'dragging',
+                          settling && 'settling',
+                        )}
                         style={{ left, width }}
                         data-clip-id={clip.id}
                         title={`${label} · 时长 ${(clip.durationUs / US).toFixed(2)}s${clip.speed !== 1 ? ` · ${clip.speed}×` : ''}`}
                         onPointerDown={(e) => onClipPointerDown(e, clip)}
+                        onContextMenu={(e) => openClipMenu(e, clip)}
                       >
                         {hasThumb && <div className="clip-thumb" style={{ backgroundImage: `url(${asset!.thumbnail})` }} />}
                         {clip.kind === 'audio' && (
@@ -737,6 +876,16 @@ export function Timeline() {
           </div>
         )}
       </div>
+
+      {clipMenu && (
+        <ClipContextMenu
+          key={clipMenu.clipId}
+          clipId={clipMenu.clipId}
+          x={clipMenu.x}
+          y={clipMenu.y}
+          onClose={() => setClipMenu(null)}
+        />
+      )}
     </section>
   );
 }

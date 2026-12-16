@@ -76,7 +76,12 @@ export function ExportDialog() {
         if (e.target === e.currentTarget) close();
       }}
     >
-      <div className="modal export-modal" role="dialog" aria-modal="true" aria-label="导出视频">
+      <div
+        className={clsx('modal export-modal', !busy && status !== 'done' && options && 'export-form-modal')}
+        role="dialog"
+        aria-modal="true"
+        aria-label="导出视频"
+      >
         <div className="modal-head">
           <div>
             <div className="modal-title">导出视频</div>
@@ -197,174 +202,178 @@ function ExportForm({
 
   return (
     <div className="export-form">
-      <div className="field block">
-        <span>导出范围</span>
-        <div className="option-row">
-          <button
-            type="button"
-            className={clsx('option-card', scope === 'project' && 'active')}
-            onClick={() => onScopeChange('project')}
-          >
-            <span className="option-title">整个时间线</span>
-            <span className="option-hint">导出所有轨道上的全部内容</span>
+      <div className="export-main">
+        <div className="field block">
+          <span>导出范围</span>
+          <div className="option-row">
+            <button
+              type="button"
+              className={clsx('option-card', scope === 'project' && 'active')}
+              onClick={() => onScopeChange('project')}
+            >
+              <span className="option-title">整个时间线</span>
+              <span className="option-hint">导出所有轨道上的全部内容</span>
+            </button>
+            <button
+              type="button"
+              className={clsx('option-card', scope === 'clip' && 'active')}
+              disabled={!selectedClipLabel}
+              title={selectedClipLabel ? '仅导出当前所选片段' : '请先在时间线上选择一个片段'}
+              onClick={() => onScopeChange('clip')}
+            >
+              <span className="option-title">当前所选片段</span>
+              <span className="option-sub">{selectedClipLabel ?? '未选择片段'}</span>
+              <span className="option-hint">仅渲染该片段，忽略其他轨道与转场</span>
+            </button>
+          </div>
+        </div>
+
+        <label className="field block">
+          <span>文件名</span>
+          <input
+            className="text-field"
+            value={options.fileName}
+            spellCheck={false}
+            placeholder="输入导出文件名"
+            onChange={(e) => onChange({ fileName: e.target.value })}
+          />
+        </label>
+
+        <div className="field block">
+          <span>分辨率</span>
+          <div className="option-row">
+            {EXPORT_RESOLUTIONS.map((res) => {
+              const dims = getExportSize(project, res.value);
+              const active = options.resolution === res.value;
+              return (
+                <button
+                  key={res.value}
+                  className={clsx('option-card', active && 'active')}
+                  onClick={() => onChange({ resolution: res.value })}
+                >
+                  <span className="option-title">{res.label}</span>
+                  <span className="option-sub">
+                    {dims.width}×{dims.height}
+                  </span>
+                  <span className="option-hint">{res.hint}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="field block">
+          <span>帧率</span>
+          <div className="option-row">
+            {EXPORT_FPS.map((item) => {
+              const active = options.fps === item.value;
+              return (
+                <button
+                  key={item.value}
+                  className={clsx('option-card', active && 'active')}
+                  onClick={() => onChange({ fps: item.value })}
+                >
+                  <span className="option-title">{item.label}</span>
+                  <span className="option-hint">{item.hint}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="field block">
+          <span>画质</span>
+          <div className="option-row three">
+            {EXPORT_QUALITIES.map((q) => {
+              const active = options.quality === q.value;
+              return (
+                <button
+                  key={q.value}
+                  className={clsx('option-card', active && 'active')}
+                  onClick={() => onChange({ quality: q.value })}
+                >
+                  <span className="option-title">{q.label}</span>
+                  <span className="option-hint">{q.hint}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      <aside className="export-side">
+        <div className="export-summary">
+          <div className="summary-row">
+            <span>输出尺寸</span>
+            <strong>
+              {size.width}×{size.height}
+            </strong>
+          </div>
+          <div className="summary-row">
+            <span>{scope === 'clip' ? '片段时长' : '时间线时长'}</span>
+            <strong>{formatShortTime(durationUs)}</strong>
+          </div>
+          <div className="summary-row">
+            <span>视频编码</span>
+            <strong>
+              H.264 · {quality.label} · {(videoBitrate / 1_000_000).toFixed(1)} Mbps
+            </strong>
+          </div>
+          <div className="summary-row">
+            <span>音频编码</span>
+            <strong>
+              {hasAudio
+                ? `AAC · ${(audioBitrate / 1000).toFixed(0)} kbps`
+                : scope === 'clip'
+                  ? '无音轨（该片段没有声音）'
+                  : '无音轨（时间线中没有声音素材）'}
+            </strong>
+          </div>
+          <div className="summary-row total">
+            <span>预计文件大小</span>
+            <strong>≈ {formatBytes(estimate)}</strong>
+          </div>
+        </div>
+
+        {error && (
+          <div className="export-error" role="alert">
+            <AlertTriangle size={16} />
+            <span>{error}</span>
+          </div>
+        )}
+
+        {empty && (
+          <div className="export-error" role="alert">
+            <AlertTriangle size={16} />
+            <span>
+              {scope === 'clip'
+                ? '所选片段不可用，请重新选择要导出的片段。'
+                : '时间线为空，请先导入素材并添加到时间线。'}
+            </span>
+          </div>
+        )}
+
+        <p className="export-note">
+          <Info size={14} />
+          渲染与编码均在本机浏览器内完成（WebCodecs + Mediabunny），素材不会上传。导出基于点击「开始导出」时的项目快照。
+        </p>
+
+        <div className="modal-actions">
+          <button className="btn btn-ghost" onClick={onClose}>
+            取消
           </button>
           <button
-            type="button"
-            className={clsx('option-card', scope === 'clip' && 'active')}
-            disabled={!selectedClipLabel}
-            title={selectedClipLabel ? '仅导出当前所选片段' : '请先在时间线上选择一个片段'}
-            onClick={() => onScopeChange('clip')}
+            className="btn btn-primary"
+            disabled={empty}
+            onClick={() => {
+              void startExport(useExportStore.getState().options ?? undefined);
+            }}
           >
-            <span className="option-title">当前所选片段</span>
-            <span className="option-sub">{selectedClipLabel ?? '未选择片段'}</span>
-            <span className="option-hint">仅渲染该片段，忽略其他轨道与转场</span>
+            <Download size={16} />
+            开始导出
           </button>
         </div>
-      </div>
-
-      <label className="field block">
-        <span>文件名</span>
-        <input
-          className="text-field"
-          value={options.fileName}
-          spellCheck={false}
-          placeholder="输入导出文件名"
-          onChange={(e) => onChange({ fileName: e.target.value })}
-        />
-      </label>
-
-      <div className="field block">
-        <span>分辨率</span>
-        <div className="option-row">
-          {EXPORT_RESOLUTIONS.map((res) => {
-            const dims = getExportSize(project, res.value);
-            const active = options.resolution === res.value;
-            return (
-              <button
-                key={res.value}
-                className={clsx('option-card', active && 'active')}
-                onClick={() => onChange({ resolution: res.value })}
-              >
-                <span className="option-title">{res.label}</span>
-                <span className="option-sub">
-                  {dims.width}×{dims.height}
-                </span>
-                <span className="option-hint">{res.hint}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      <div className="field block">
-        <span>帧率</span>
-        <div className="option-row">
-          {EXPORT_FPS.map((item) => {
-            const active = options.fps === item.value;
-            return (
-              <button
-                key={item.value}
-                className={clsx('option-card', active && 'active')}
-                onClick={() => onChange({ fps: item.value })}
-              >
-                <span className="option-title">{item.label}</span>
-                <span className="option-hint">{item.hint}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      <div className="field block">
-        <span>画质</span>
-        <div className="option-row three">
-          {EXPORT_QUALITIES.map((q) => {
-            const active = options.quality === q.value;
-            return (
-              <button
-                key={q.value}
-                className={clsx('option-card', active && 'active')}
-                onClick={() => onChange({ quality: q.value })}
-              >
-                <span className="option-title">{q.label}</span>
-                <span className="option-hint">{q.hint}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      <div className="export-summary">
-        <div className="summary-row">
-          <span>输出尺寸</span>
-          <strong>
-            {size.width}×{size.height}
-          </strong>
-        </div>
-        <div className="summary-row">
-          <span>{scope === 'clip' ? '片段时长' : '时间线时长'}</span>
-          <strong>{formatShortTime(durationUs)}</strong>
-        </div>
-        <div className="summary-row">
-          <span>视频编码</span>
-          <strong>
-            H.264 · {quality.label} · {(videoBitrate / 1_000_000).toFixed(1)} Mbps
-          </strong>
-        </div>
-        <div className="summary-row">
-          <span>音频编码</span>
-          <strong>
-            {hasAudio
-              ? `AAC · ${(audioBitrate / 1000).toFixed(0)} kbps`
-              : scope === 'clip'
-                ? '无音轨（该片段没有声音）'
-                : '无音轨（时间线中没有声音素材）'}
-          </strong>
-        </div>
-        <div className="summary-row total">
-          <span>预计文件大小</span>
-          <strong>≈ {formatBytes(estimate)}</strong>
-        </div>
-      </div>
-
-      {error && (
-        <div className="export-error" role="alert">
-          <AlertTriangle size={16} />
-          <span>{error}</span>
-        </div>
-      )}
-
-      {empty && (
-        <div className="export-error" role="alert">
-          <AlertTriangle size={16} />
-          <span>
-            {scope === 'clip'
-              ? '所选片段不可用，请重新选择要导出的片段。'
-              : '时间线为空，请先导入素材并添加到时间线。'}
-          </span>
-        </div>
-      )}
-
-      <p className="export-note">
-        <Info size={14} />
-        渲染与编码均在本机浏览器内完成（WebCodecs + Mediabunny），素材不会上传。导出基于点击「开始导出」时的项目快照。
-      </p>
-
-      <div className="modal-actions">
-        <button className="btn btn-ghost" onClick={onClose}>
-          取消
-        </button>
-        <button
-          className="btn btn-primary"
-          disabled={empty}
-          onClick={() => {
-            void startExport(useExportStore.getState().options ?? undefined);
-          }}
-        >
-          <Download size={16} />
-          开始导出
-        </button>
-      </div>
+      </aside>
     </div>
   );
 }

@@ -309,6 +309,77 @@ export function placeClip(project: Project, clipId: string, desiredStartUs: numb
   return touch(next);
 }
 
+/** Swap two adjacent clips within their combined span, preserving any gap between them. */
+function swapAdjacentClips(left: Clip, right: Clip): void {
+  const end = right.startUs + right.durationUs;
+  right.startUs = left.startUs;
+  left.startUs = end - left.durationUs;
+}
+
+/**
+ * Reorder a clip within its track to `targetIndex` (0-based, sorted by start time).
+ * The moved clip swaps past its crossed neighbours one at a time, so each pair
+ * keeps its combined time span and no overlaps or gaps are invented. Transitions
+ * whose clips are no longer adjacent are dropped.
+ */
+export function reorderClip(project: Project, clipId: string, targetIndex: number): Project {
+  if (!Number.isFinite(targetIndex)) return project;
+  const next = cloneProject(project);
+  const found = findClip(next, clipId);
+  if (!found) return project;
+  const { track } = found;
+  track.clips.sort((a, b) => a.startUs - b.startUs);
+  const from = track.clips.findIndex((c) => c.id === clipId);
+  const to = Math.round(clamp(targetIndex, 0, track.clips.length - 1));
+  if (from < 0 || from === to) return project;
+  let index = from;
+  while (index < to) {
+    swapAdjacentClips(track.clips[index], track.clips[index + 1]);
+    [track.clips[index], track.clips[index + 1]] = [track.clips[index + 1], track.clips[index]];
+    index++;
+  }
+  while (index > to) {
+    swapAdjacentClips(track.clips[index - 1], track.clips[index]);
+    [track.clips[index - 1], track.clips[index]] = [track.clips[index], track.clips[index - 1]];
+    index--;
+  }
+  track.clips.sort((a, b) => a.startUs - b.startUs);
+  next.transitions = validateTransitions(next);
+  return touch(next);
+}
+
+/**
+ * Slot index (0-based, sorted by start time) for a clip dragged horizontally to
+ * `ghostStartUs`, evaluated against the track layout captured when the drag began.
+ * A neighbour is crossed once the dragged ghost overlaps it by more than half of
+ * the shorter clip's duration, so clips of very different lengths swap after a
+ * proportional drag instead of having to cross each other's centres.
+ */
+export function reorderTargetIndex(
+  clips: ReadonlyArray<Pick<Clip, 'id' | 'startUs' | 'durationUs'>>,
+  clipId: string,
+  ghostStartUs: number,
+): number {
+  const from = clips.findIndex((c) => c.id === clipId);
+  if (from < 0) return -1;
+  const dragged = clips[from];
+  const ghostEndUs = ghostStartUs + dragged.durationUs;
+  let target = 0;
+  for (let i = 0; i < clips.length; i++) {
+    if (i === from) continue;
+    const other = clips[i];
+    const half = Math.min(dragged.durationUs, other.durationUs) / 2;
+    if (i < from) {
+      // A clip originally in front stays in front until the ghost slides into it.
+      if (other.startUs + other.durationUs - ghostStartUs <= half) target++;
+    } else if (ghostEndUs - other.startUs > half) {
+      // A clip originally behind moves in front once the ghost reaches into it.
+      target++;
+    }
+  }
+  return target;
+}
+
 export function trimClip(
   project: Project,
   clipId: string,

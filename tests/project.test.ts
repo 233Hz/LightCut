@@ -25,6 +25,8 @@ import {
   removeKeyframe,
   removeTransition,
   renameProject,
+  reorderClip,
+  reorderTargetIndex,
   resetProp,
   setClipPreservePitch,
   setClipSpeed,
@@ -183,6 +185,99 @@ describe('moveClip / placeClip', () => {
     expect(secs(placeClip(p, 'b', 10 * US).tracks[0].clips[1].startUs)).toBe(10);
     expect(placeClip(p, 'b', 6 * US)).toBe(p);
     expect(placeClip(p, 'nope', 0)).toBe(p);
+  });
+});
+
+describe('reorderClip', () => {
+  it('swaps crossed clips while keeping their combined span and durations', () => {
+    const p = withClips([makeClip('a', 0, 4), makeClip('b', 4, 2), makeClip('c', 6, 4)]);
+    const moved = reorderClip(p, 'b', 0);
+    expect(moved.tracks[0].clips.map((c) => [c.id, secs(c.startUs), secs(c.durationUs)])).toEqual([
+      ['b', 0, 2],
+      ['a', 2, 4],
+      ['c', 6, 4],
+    ]);
+    // Original project untouched and no-op targets return the same object.
+    expect(p.tracks[0].clips.map((c) => c.id)).toEqual(['a', 'b', 'c']);
+    expect(reorderClip(p, 'b', 1)).toBe(p);
+    expect(reorderClip(p, 'b', 2)).not.toBe(p);
+    expect(reorderClip(p, 'missing', 0)).toBe(p);
+    expect(reorderClip(p, 'b', Number.NaN)).toBe(p);
+  });
+
+  it('preserves gaps and total timeline length when reordering across gaps', () => {
+    const p = withClips([makeClip('a', 0, 4), makeClip('b', 6, 2), makeClip('c', 12, 4)]);
+    const front = reorderClip(p, 'c', 0);
+    expect(front.tracks[0].clips.map((c) => [c.id, secs(c.startUs), secs(c.durationUs)])).toEqual([
+      ['c', 0, 4],
+      ['a', 6, 4],
+      ['b', 14, 2],
+    ]);
+    expect(getProjectDuration(front)).toBe(getProjectDuration(p));
+    // Swapping back restores the original layout exactly.
+    const back = reorderClip(front, 'c', 2);
+    expect(back.tracks[0].clips.map((c) => [c.id, secs(c.startUs)])).toEqual([
+      ['a', 0],
+      ['b', 6],
+      ['c', 12],
+    ]);
+  });
+
+  it('drops transitions whose clips are no longer adjacent', () => {
+    const p = addTransition(
+      addTransition(withClips([makeClip('a', 0, 4), makeClip('b', 4, 4), makeClip('c', 8, 4)]), 'a', 'b').project,
+      'b',
+      'c',
+    ).project;
+    expect(p.transitions).toHaveLength(2);
+    const moved = reorderClip(p, 'a', 2);
+    expect(moved.tracks[0].clips.map((c) => c.id)).toEqual(['b', 'c', 'a']);
+    expect(moved.transitions).toHaveLength(1);
+    expect(moved.transitions[0].fromClipId).toBe('b');
+    expect(moved.transitions[0].toClipId).toBe('c');
+  });
+});
+
+describe('reorderTargetIndex', () => {
+  const spans = [
+    { id: 'a', startUs: 0, durationUs: 4 * US },
+    { id: 'b', startUs: 4 * US, durationUs: 4 * US },
+    { id: 'c', startUs: 8 * US, durationUs: 4 * US },
+  ];
+
+  it('crosses a neighbour once the ghost overlaps it by half the clip length', () => {
+    expect(reorderTargetIndex(spans, 'a', 2 * US - 1)).toBe(0);
+    expect(reorderTargetIndex(spans, 'a', 2 * US + 1)).toBe(1);
+    expect(reorderTargetIndex(spans, 'a', 6 * US + 1)).toBe(2);
+    // Dragging left uses the same threshold mirrored.
+    expect(reorderTargetIndex(spans, 'c', 6 * US - 1)).toBe(1);
+    expect(reorderTargetIndex(spans, 'c', 2 * US - 1)).toBe(0);
+    expect(reorderTargetIndex(spans, 'missing', 0)).toBe(-1);
+  });
+
+  it('accounts for gaps between clips', () => {
+    const gapped = [
+      { id: 'a', startUs: 0, durationUs: 4 * US },
+      { id: 'b', startUs: 6 * US, durationUs: 2 * US },
+    ];
+    // Threshold: gap (2s) + half of the shorter clip (1s).
+    expect(reorderTargetIndex(gapped, 'a', 3 * US - 1)).toBe(0);
+    expect(reorderTargetIndex(gapped, 'a', 3 * US + 1)).toBe(1);
+    expect(reorderTargetIndex(gapped, 'b', 3 * US + 1)).toBe(1);
+    expect(reorderTargetIndex(gapped, 'b', 3 * US - 1)).toBe(0);
+  });
+
+  it('lets clips of very different lengths cross with a small overlap', () => {
+    const mixed = [
+      { id: 'long', startUs: 0, durationUs: 60 * US },
+      { id: 'short', startUs: 60 * US, durationUs: 1 * US },
+    ];
+    // The 1s clip moves in front of the 60s clip after just 0.5s of overlap.
+    expect(reorderTargetIndex(mixed, 'short', 59.6 * US)).toBe(1);
+    expect(reorderTargetIndex(mixed, 'short', 59.4 * US)).toBe(0);
+    // And the 60s clip moves behind the 1s clip after dragging it 0.5s right.
+    expect(reorderTargetIndex(mixed, 'long', 0.4 * US)).toBe(0);
+    expect(reorderTargetIndex(mixed, 'long', 0.6 * US)).toBe(1);
   });
 });
 

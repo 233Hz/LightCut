@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from 'react';
 import {
   AlertTriangle,
   AlignCenter,
@@ -169,6 +175,100 @@ function getRangeMeta(prop: AnimatableProp, project: Project): RangeMeta {
     case 'saturation':
       return percentMeta(0, 2);
   }
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Inspector tabs                                                             */
+/* -------------------------------------------------------------------------- */
+
+interface InspectorTab {
+  id: string;
+  label: string;
+  content: ReactNode;
+}
+
+function InspectorTabs({
+  tabs,
+  ariaLabel,
+  header,
+}: {
+  tabs: InspectorTab[];
+  ariaLabel: string;
+  header?: ReactNode;
+}) {
+  const [requested, setRequested] = useState(tabs[0]?.id ?? '');
+  const activeId = tabs.some((t) => t.id === requested) ? requested : (tabs[0]?.id ?? '');
+  const active = tabs.find((t) => t.id === activeId);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    panelRef.current?.closest('.insp-scroll')?.scrollTo({ top: 0 });
+  }, [activeId]);
+
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (tabs.length === 0) return;
+    const current = Math.max(0, tabs.findIndex((t) => t.id === activeId));
+    let next = current;
+    if (e.key === 'ArrowRight') next = (current + 1) % tabs.length;
+    else if (e.key === 'ArrowLeft') next = (current - 1 + tabs.length) % tabs.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = tabs.length - 1;
+    else return;
+    e.preventDefault();
+    setRequested(tabs[next].id);
+    tabRefs.current[next]?.focus();
+  };
+
+  const tabList = (
+    <div className="insp-tabs" role="tablist" aria-label={ariaLabel} onKeyDown={onKeyDown}>
+      {tabs.map((tab, index) => {
+        const selected = tab.id === activeId;
+        return (
+          <button
+            key={tab.id}
+            ref={(el) => {
+              tabRefs.current[index] = el;
+            }}
+            id={`insp-tab-${tab.id}`}
+            type="button"
+            role="tab"
+            aria-selected={selected}
+            aria-controls={`insp-panel-${tab.id}`}
+            tabIndex={selected ? 0 : -1}
+            className={clsx('insp-tab', selected && 'active')}
+            onClick={() => setRequested(tab.id)}
+          >
+            {tab.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  return (
+    <>
+      {header ? (
+        <div className="insp-sticky">
+          {header}
+          {tabList}
+        </div>
+      ) : (
+        tabList
+      )}
+      {active && (
+        <div
+          ref={panelRef}
+          className="insp-tab-panel"
+          id={`insp-panel-${active.id}`}
+          role="tabpanel"
+          aria-labelledby={`insp-tab-${active.id}`}
+        >
+          {active.content}
+        </div>
+      )}
+    </>
+  );
 }
 
 /* -------------------------------------------------------------------------- */
@@ -831,19 +931,17 @@ function ClipInspector({ project, clip, playheadUs }: { project: Project; clip: 
   const animProps: AnimatableProp[] = ['x', 'y', 'scale', 'rotation'];
   const colorProps: AnimatableProp[] = ['opacity', 'brightness', 'contrast', 'saturation'];
 
-  return (
-    <div className="insp-body">
-      <div className="insp-head">
-        <span className={clsx('kind-chip', `k-${clip.kind}`)}>{KIND_LABELS[clip.kind]}</span>
-        <div className="insp-title" title={label}>
-          {label}
-        </div>
-        <span className="insp-dur">{(clip.durationUs / US).toFixed(2)}s</span>
-      </div>
+  const tabs: InspectorTab[] = [];
 
-      {clip.kind === 'text' && <TextSection clip={clip} />}
+  if (clip.kind === 'text') {
+    tabs.push({ id: 'text', label: '文字', content: <TextSection clip={clip} /> });
+  }
 
-      {visual && (
+  if (visual) {
+    tabs.push({
+      id: 'visual',
+      label: '画面',
+      content: (
         <section className="insp-section">
           <h3 className="section-title">画面</h3>
           <div className="group-label">变换</div>
@@ -869,9 +967,15 @@ function ClipInspector({ project, clip, playheadUs }: { project: Project; clip: 
             />
           ))}
         </section>
-      )}
+      ),
+    });
+  }
 
-      {hasAudio && (
+  if (hasAudio) {
+    tabs.push({
+      id: 'audio',
+      label: '声音',
+      content: (
         <section className="insp-section">
           <h3 className="section-title">声音</h3>
           <PropRow
@@ -883,18 +987,49 @@ function ClipInspector({ project, clip, playheadUs }: { project: Project; clip: 
           />
           <p className="hint">100% 为原始响度；音量与淡入淡出、转场包络相乘。</p>
         </section>
-      )}
+      ),
+    });
+  }
 
-      <section className="insp-section">
-        <h3 className="section-title">淡入淡出</h3>
-        <FadeRow clip={clip} edge="in" />
-        <FadeRow clip={clip} edge="out" />
-        <p className="hint">作用于画面透明度与音量，在转场扩展区间内保持边界值。</p>
-      </section>
+  if (clip.kind === 'video' || clip.kind === 'audio') {
+    tabs.push({
+      id: 'speed',
+      label: '速度',
+      content: <SpeedSection clip={clip} hasAudio={hasAudio} />,
+    });
+  }
 
-      {(clip.kind === 'video' || clip.kind === 'audio') && <SpeedSection clip={clip} hasAudio={hasAudio} />}
+  tabs.push({
+    id: 'transition',
+    label: '转场',
+    content: (
+      <>
+        <section className="insp-section">
+          <h3 className="section-title">淡入淡出</h3>
+          <FadeRow clip={clip} edge="in" />
+          <FadeRow clip={clip} edge="out" />
+          <p className="hint">作用于画面透明度与音量，在转场扩展区间内保持边界值。</p>
+        </section>
+        <TransitionSection project={project} clip={clip} />
+      </>
+    ),
+  });
 
-      <TransitionSection project={project} clip={clip} />
+  return (
+    <div className="insp-body">
+      <InspectorTabs
+        ariaLabel="片段属性"
+        header={
+          <div className="insp-head">
+            <span className={clsx('kind-chip', `k-${clip.kind}`)}>{KIND_LABELS[clip.kind]}</span>
+            <div className="insp-title" title={label}>
+              {label}
+            </div>
+            <span className="insp-dur">{(clip.durationUs / US).toFixed(2)}s</span>
+          </div>
+        }
+        tabs={tabs}
+      />
     </div>
   );
 }
@@ -927,100 +1062,126 @@ function TransitionInspector({ project, transition }: { project: Project; transi
     },
   };
 
+  const tabs: InspectorTab[] = [
+    {
+      id: 'type',
+      label: '类型',
+      content: (
+        <section className="insp-section">
+          <h3 className="section-title">转场类型</h3>
+          <div className="tr-type-grid">
+            {TRANSITION_TYPES.map((type) => (
+              <button
+                key={type}
+                className={clsx('tr-type-btn', transition.type === type && 'active')}
+                title={TRANSITION_DESC[type]}
+                onClick={() => useEditorStore.getState().setTransitionType(transition.id, type)}
+              >
+                <span className={clsx('tr-mini', `t-${type}`)} aria-hidden="true" />
+                <span>{TRANSITION_LABELS[type]}</span>
+                {transition.type === type && <Check size={14} className="tr-check" />}
+              </button>
+            ))}
+          </div>
+          <p className="hint">{TRANSITION_DESC[transition.type]}。</p>
+        </section>
+      ),
+    },
+    {
+      id: 'duration',
+      label: '时长',
+      content: (
+        <section className="insp-section">
+          <h3 className="section-title">转场时长</h3>
+          <div className="prop">
+            <div className="prop-body">
+              <input
+                className="range"
+                type="range"
+                aria-label="转场时长"
+                min={minSec}
+                max={maxSec}
+                step={0.05}
+                value={Math.min(maxSec, Math.max(minSec, durSec))}
+                style={{ ['--p' as string]: `${pct}%` }}
+                onPointerDown={() => useEditorStore.getState().beginGesture()}
+                onPointerUp={() => useEditorStore.getState().endGesture()}
+                onPointerCancel={() => useEditorStore.getState().endGesture()}
+                onKeyDown={() => useEditorStore.getState().beginGesture()}
+                onKeyUp={() => useEditorStore.getState().endGesture()}
+                onBlur={() => useEditorStore.getState().endGesture()}
+                onChange={(e) =>
+                  useEditorStore
+                    .getState()
+                    .updateTransitionLive(transition.id, { durationUs: Math.round(Number(e.target.value) * US) })
+                }
+              />
+              <NumField
+                value={durSec}
+                meta={meta}
+                label="转场时长（秒）"
+                onCommit={(v) =>
+                  useEditorStore
+                    .getState()
+                    .updateTransitionLive(transition.id, { durationUs: Math.round(v * US) })
+                }
+              />
+            </div>
+          </div>
+          <p className="hint">
+            以剪切点为中心，两侧各 {(Math.min(durSec, maxSec) / 2).toFixed(2)}s；最长 {(maxSec).toFixed(2)}s（受两侧片段时长限制，最短 {minSec.toFixed(1)}s）。
+          </p>
+        </section>
+      ),
+    },
+    {
+      id: 'clips',
+      label: '片段',
+      content: (
+        <>
+          <section className="insp-section">
+            <h3 className="section-title">连接片段</h3>
+            <div className="tr-clips">
+              <button className="tr-clip-btn" onClick={() => store.selectClip(fromFound.clip.id)} title="选中前一个片段">
+                <span className="tr-clip-role">前</span>
+                <span className="tr-clip-name">{fromFound.clip.name || '片段'}</span>
+              </button>
+              <ChevronRight size={14} className="tr-arrow" />
+              <button className="tr-clip-btn" onClick={() => store.selectClip(toFound.clip.id)} title="选中后一个片段">
+                <span className="tr-clip-role">后</span>
+                <span className="tr-clip-name">{toFound.clip.name || '片段'}</span>
+              </button>
+            </div>
+            <p className="hint">优先使用前后片段的素材余量；素材不足时画面定格边界帧，音频静音。</p>
+          </section>
+
+          <section className="insp-section">
+            <button
+              className="btn btn-danger-ghost full"
+              onClick={() => useEditorStore.getState().removeTransitionById(transition.id)}
+            >
+              <Trash2 size={14} />
+              删除转场
+            </button>
+          </section>
+        </>
+      ),
+    },
+  ];
+
   return (
     <div className="insp-body">
-      <div className="insp-head">
-        <span className="kind-chip k-transition">转场</span>
-        <div className="insp-title">{TRANSITION_LABELS[transition.type]}</div>
-        <span className="insp-dur">{durSec.toFixed(2)}s</span>
-      </div>
-
-      <section className="insp-section">
-        <h3 className="section-title">转场类型</h3>
-        <div className="tr-type-grid">
-          {TRANSITION_TYPES.map((type) => (
-            <button
-              key={type}
-              className={clsx('tr-type-btn', transition.type === type && 'active')}
-              title={TRANSITION_DESC[type]}
-              onClick={() => useEditorStore.getState().setTransitionType(transition.id, type)}
-            >
-              <span className={clsx('tr-mini', `t-${type}`)} aria-hidden="true" />
-              <span>{TRANSITION_LABELS[type]}</span>
-              {transition.type === type && <Check size={14} className="tr-check" />}
-            </button>
-          ))}
-        </div>
-        <p className="hint">{TRANSITION_DESC[transition.type]}。</p>
-      </section>
-
-      <section className="insp-section">
-        <h3 className="section-title">转场时长</h3>
-        <div className="prop">
-          <div className="prop-body">
-            <input
-              className="range"
-              type="range"
-              aria-label="转场时长"
-              min={minSec}
-              max={maxSec}
-              step={0.05}
-              value={Math.min(maxSec, Math.max(minSec, durSec))}
-              style={{ ['--p' as string]: `${pct}%` }}
-              onPointerDown={() => useEditorStore.getState().beginGesture()}
-              onPointerUp={() => useEditorStore.getState().endGesture()}
-              onPointerCancel={() => useEditorStore.getState().endGesture()}
-              onKeyDown={() => useEditorStore.getState().beginGesture()}
-              onKeyUp={() => useEditorStore.getState().endGesture()}
-              onBlur={() => useEditorStore.getState().endGesture()}
-              onChange={(e) =>
-                useEditorStore
-                  .getState()
-                  .updateTransitionLive(transition.id, { durationUs: Math.round(Number(e.target.value) * US) })
-              }
-            />
-            <NumField
-              value={durSec}
-              meta={meta}
-              label="转场时长（秒）"
-              onCommit={(v) =>
-                useEditorStore
-                  .getState()
-                  .updateTransitionLive(transition.id, { durationUs: Math.round(v * US) })
-              }
-            />
+      <InspectorTabs
+        ariaLabel="转场属性"
+        header={
+          <div className="insp-head">
+            <span className="kind-chip k-transition">转场</span>
+            <div className="insp-title">{TRANSITION_LABELS[transition.type]}</div>
+            <span className="insp-dur">{durSec.toFixed(2)}s</span>
           </div>
-        </div>
-        <p className="hint">
-          以剪切点为中心，两侧各 {(Math.min(durSec, maxSec) / 2).toFixed(2)}s；最长 {(maxSec).toFixed(2)}s（受两侧片段时长限制，最短 {minSec.toFixed(1)}s）。
-        </p>
-      </section>
-
-      <section className="insp-section">
-        <h3 className="section-title">连接片段</h3>
-        <div className="tr-clips">
-          <button className="tr-clip-btn" onClick={() => store.selectClip(fromFound.clip.id)} title="选中前一个片段">
-            <span className="tr-clip-role">前</span>
-            <span className="tr-clip-name">{fromFound.clip.name || '片段'}</span>
-          </button>
-          <ChevronRight size={14} className="tr-arrow" />
-          <button className="tr-clip-btn" onClick={() => store.selectClip(toFound.clip.id)} title="选中后一个片段">
-            <span className="tr-clip-role">后</span>
-            <span className="tr-clip-name">{toFound.clip.name || '片段'}</span>
-          </button>
-        </div>
-        <p className="hint">优先使用前后片段的素材余量；素材不足时画面定格边界帧，音频静音。</p>
-      </section>
-
-      <section className="insp-section">
-        <button
-          className="btn btn-danger-ghost full"
-          onClick={() => useEditorStore.getState().removeTransitionById(transition.id)}
-        >
-          <Trash2 size={14} />
-          删除转场
-        </button>
-      </section>
+        }
+        tabs={tabs}
+      />
     </div>
   );
 }
@@ -1045,61 +1206,79 @@ function ProjectOverview({ project }: { project: Project }) {
   const assets = useEditorStore((s) => s.assets);
   const durationUs = getProjectDuration(project);
   const clipCount = project.tracks.reduce((n, t) => n + t.clips.length, 0);
+
+  const tabs: InspectorTab[] = [
+    {
+      id: 'overview',
+      label: '概览',
+      content: (
+        <>
+          <div className="overview-hero">
+            <div className="oh-icon">
+              <SlidersHorizontal size={18} />
+            </div>
+            <div>
+              <div className="oh-title">项目概览</div>
+              <div className="oh-sub">选中片段或转场以编辑属性</div>
+            </div>
+          </div>
+
+          <div className="stats-grid">
+            <div className="stat">
+              <div className="stat-v">{formatShortTime(durationUs)}</div>
+              <div className="stat-k">时间线时长</div>
+            </div>
+            <div className="stat">
+              <div className="stat-v">{clipCount}</div>
+              <div className="stat-k">片段</div>
+            </div>
+            <div className="stat">
+              <div className="stat-v">{project.tracks.length}</div>
+              <div className="stat-k">轨道</div>
+            </div>
+            <div className="stat">
+              <div className="stat-v">{assets.length}</div>
+              <div className="stat-k">素材</div>
+            </div>
+          </div>
+
+          <section className="insp-section">
+            <h3 className="section-title">关键帧 · 变速 · 转场</h3>
+            <p className="hint">
+              选中片段后，点击属性右侧的 ◆ 在播放头处打关键帧，调整数值会更新当前关键帧；点击时间标签可设置缓动。
+            </p>
+            <p className="hint">支持 0.25×–4× 变速（可保持音调）、淡入淡出与 7 种转场，所有编辑均可用 Ctrl+Z 撤销。</p>
+          </section>
+
+          <div className="autosave-note">
+            <ShieldCheck size={14} />
+            项目自动保存在本机浏览器，刷新后恢复；素材不会离开这台设备。
+          </div>
+        </>
+      ),
+    },
+    {
+      id: 'shortcuts',
+      label: '快捷键',
+      content: (
+        <section className="insp-section">
+          <h3 className="section-title">快捷键</h3>
+          <div className="shortcut-list">
+            {SHORTCUTS.map(([keys, desc]) => (
+              <div className="shortcut-row" key={keys}>
+                <kbd>{keys}</kbd>
+                <span>{desc}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+      ),
+    },
+  ];
+
   return (
     <div className="insp-body">
-      <div className="overview-hero">
-        <div className="oh-icon">
-          <SlidersHorizontal size={18} />
-        </div>
-        <div>
-          <div className="oh-title">项目概览</div>
-          <div className="oh-sub">选中片段或转场以编辑属性</div>
-        </div>
-      </div>
-
-      <div className="stats-grid">
-        <div className="stat">
-          <div className="stat-v">{formatShortTime(durationUs)}</div>
-          <div className="stat-k">时间线时长</div>
-        </div>
-        <div className="stat">
-          <div className="stat-v">{clipCount}</div>
-          <div className="stat-k">片段</div>
-        </div>
-        <div className="stat">
-          <div className="stat-v">{project.tracks.length}</div>
-          <div className="stat-k">轨道</div>
-        </div>
-        <div className="stat">
-          <div className="stat-v">{assets.length}</div>
-          <div className="stat-k">素材</div>
-        </div>
-      </div>
-
-      <section className="insp-section">
-        <h3 className="section-title">关键帧 · 变速 · 转场</h3>
-        <p className="hint">
-          选中片段后，点击属性右侧的 ◆ 在播放头处打关键帧，调整数值会更新当前关键帧；点击时间标签可设置缓动。
-        </p>
-        <p className="hint">支持 0.25×–4× 变速（可保持音调）、淡入淡出与 7 种转场，所有编辑均可用 Ctrl+Z 撤销。</p>
-      </section>
-
-      <section className="insp-section">
-        <h3 className="section-title">快捷键</h3>
-        <div className="shortcut-list">
-          {SHORTCUTS.map(([keys, desc]) => (
-            <div className="shortcut-row" key={keys}>
-              <kbd>{keys}</kbd>
-              <span>{desc}</span>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      <div className="autosave-note">
-        <ShieldCheck size={14} />
-        项目自动保存在本机浏览器，刷新后恢复；素材不会离开这台设备。
-      </div>
+      <InspectorTabs ariaLabel="项目信息" tabs={tabs} />
     </div>
   );
 }
@@ -1133,9 +1312,9 @@ export function Inspector() {
       </div>
       <div className="insp-scroll" ref={scrollRef}>
         {found ? (
-          <ClipInspector project={project} clip={found.clip} playheadUs={playheadUs} />
+          <ClipInspector key={found.clip.id} project={project} clip={found.clip} playheadUs={playheadUs} />
         ) : transition ? (
-          <TransitionInspector project={project} transition={transition} />
+          <TransitionInspector key={transition.id} project={project} transition={transition} />
         ) : (
           <ProjectOverview project={project} />
         )}

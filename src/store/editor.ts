@@ -24,6 +24,7 @@ import {
   removeKeyframe,
   removeTransition,
   renameProject,
+  reorderClip,
   resetProp,
   setClipPreservePitch,
   setClipSpeed,
@@ -127,6 +128,7 @@ export interface EditorState {
   beginGesture: () => void;
   endGesture: () => void;
   moveClipLive: (clipId: string, startUs: number) => void;
+  reorderClipLive: (clipId: string, targetIndex: number) => void;
   trimClipLive: (clipId: string, edge: 'start' | 'end', edgeUs: number) => void;
   applyProp: (clipId: string, prop: AnimatableProp, value: number) => void;
   applyProps: (clipId: string, patch: Partial<PropValues>) => void;
@@ -555,6 +557,10 @@ export const useEditorStore = create<EditorState>()((set, get) => {
 
     moveClipLive: (clipId, startUs) => {
       liveUpdate((p) => moveClip(p, clipId, startUs), { selectClipId: clipId });
+    },
+
+    reorderClipLive: (clipId, targetIndex) => {
+      liveUpdate((p) => reorderClip(p, clipId, targetIndex), { selectClipId: clipId });
     },
 
     trimClipLive: (clipId, edge, edgeUs) => {
