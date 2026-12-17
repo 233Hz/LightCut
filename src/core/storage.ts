@@ -1,4 +1,4 @@
-import type { Asset, Project } from './types';
+import type { Asset, MediaFolder, Project } from './types';
 
 const DB_NAME = 'lightcut-db';
 const DB_VERSION = 1;
@@ -8,6 +8,8 @@ const SNAPSHOT_KEY = 'editor-snapshot-v1';
 export interface EditorSnapshot {
   project: Project;
   assets: Asset[];
+  /** Added after v1 shipped; older snapshots omit it and load as an empty library tree. */
+  folders?: MediaFolder[];
   version: 1;
 }
 

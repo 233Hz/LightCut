@@ -49,6 +49,7 @@ import {
   isVisualKind,
 } from '../core/project';
 import { previewEngine } from '../engine/preview';
+import { imagePlacement, type ImageAnchor } from '../core/render';
 import { useClock } from '../engine/clock';
 import { useEditorStore } from '../store/editor';
 import { usePausedPlayhead } from './hooks';
@@ -910,6 +911,80 @@ function TransitionSection({ project, clip }: { project: Project; clip: Clip }) 
 }
 
 /* -------------------------------------------------------------------------- */
+/*  Image quick layout (size + anchor presets)                                 */
+/* -------------------------------------------------------------------------- */
+
+const IMAGE_SIZE_PRESETS: { label: string; scale: number }[] = [
+  { label: '小', scale: 0.25 },
+  { label: '中', scale: 0.35 },
+  { label: '大', scale: 0.5 },
+  { label: '满屏', scale: 1 },
+];
+
+const IMAGE_ANCHORS: { value: ImageAnchor; label: string }[] = [
+  { value: 'topLeft', label: '左上' },
+  { value: 'topRight', label: '右上' },
+  { value: 'center', label: '居中' },
+  { value: 'bottomLeft', label: '左下' },
+  { value: 'bottomRight', label: '右下' },
+];
+
+function ImageLayoutSection({
+  clip,
+  project,
+  natural,
+}: {
+  clip: Clip;
+  project: Project;
+  natural?: { width: number; height: number };
+}) {
+  const currentScale = clip.props.scale;
+  const activeAnchor = IMAGE_ANCHORS.find(({ value }) => {
+    const pos = imagePlacement(clip, project, natural, value);
+    return Math.abs(pos.x - clip.props.x) <= 2 && Math.abs(pos.y - clip.props.y) <= 2;
+  })?.value;
+
+  return (
+    <div className="img-quick">
+      <div className="img-quick-row">
+        <span className="img-quick-label">尺寸</span>
+        <div className="speed-presets">
+          {IMAGE_SIZE_PRESETS.map((preset) => (
+            <button
+              key={preset.label}
+              className={clsx('preset-btn', Math.abs(currentScale - preset.scale) < 0.005 && 'active')}
+              title={`缩放到 ${Math.round(preset.scale * 100)}%`}
+              onClick={() => useEditorStore.getState().applyProps(clip.id, { scale: preset.scale })}
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="img-quick-row">
+        <span className="img-quick-label">位置</span>
+        <div className="speed-presets">
+          {IMAGE_ANCHORS.map((anchor) => (
+            <button
+              key={anchor.value}
+              className={clsx('preset-btn', activeAnchor === anchor.value && 'active')}
+              title={`将图片放到画面${anchor.label}`}
+              onClick={() => {
+                const pos = imagePlacement(clip, project, natural, anchor.value);
+                useEditorStore.getState().applyProps(clip.id, { x: pos.x, y: pos.y });
+              }}
+            >
+              {anchor.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <p className="hint">图片叠加在当前画面之上，可在预览中直接拖动、缩放或旋转；没有主视频时图片会作为主画面满屏显示。</p>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
 /*  Clip inspector                                                             */
 /* -------------------------------------------------------------------------- */
 
@@ -944,6 +1019,13 @@ function ClipInspector({ project, clip, playheadUs }: { project: Project; clip: 
       content: (
         <section className="insp-section">
           <h3 className="section-title">画面</h3>
+          {clip.kind === 'image' && (
+            <ImageLayoutSection
+              clip={clip}
+              project={project}
+              natural={asset && asset.width > 0 && asset.height > 0 ? { width: asset.width, height: asset.height } : undefined}
+            />
+          )}
           <div className="group-label">变换</div>
           {animProps.map((prop) => (
             <PropRow

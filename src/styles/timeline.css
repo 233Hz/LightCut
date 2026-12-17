@@ -181,6 +181,9 @@
   border-bottom: 1px solid var(--border);
   touch-action: none;
 }
+.tl-ruler.disabled {
+  cursor: default;
+}
 .tick {
   position: absolute;
   bottom: 0;
@@ -225,6 +228,9 @@
   height: 12px;
   background: var(--color-indigo);
   clip-path: polygon(0 0, 100% 0, 100% 55%, 50% 100%, 0 55%);
+}
+.tl-ruler-playhead.disabled {
+  opacity: 0.35;
 }
 
 /* ---- Rows ---------------------------------------------------------------- */
@@ -308,6 +314,11 @@
   background: var(--warning-soft);
   border-color: var(--warning-line);
 }
+.head-btn.danger:hover {
+  color: var(--color-red);
+  background: var(--danger-soft);
+  border-color: var(--danger-line);
+}
 
 .tl-lane {
   position: relative;
@@ -320,6 +331,9 @@
 }
 .tl-lane.flag-off {
   opacity: 0.5;
+}
+.tl-lane.disabled {
+  cursor: default;
 }
 .tl-lane.drop-target {
   background: var(--accent-soft);
@@ -340,21 +354,25 @@
 /* ---- Clips --------------------------------------------------------------- */
 
 .tl-clip {
+  --clip-fill: color-mix(in srgb, var(--color-indigo) 48%, #151a26);
+  --clip-fill-hover: color-mix(in srgb, var(--color-indigo) 56%, #151a26);
+  --clip-edge: color-mix(in srgb, var(--color-indigo) 68%, #0e131d);
+  --clip-bar: color-mix(in srgb, var(--color-indigo) 20%, #111722);
   position: absolute;
   top: 0;
   bottom: 0;
   z-index: 1;
-  border-radius: var(--radius-cards);
+  border-radius: 8px;
   overflow: hidden;
   cursor: grab;
-  border: 1px solid var(--border);
-  background: var(--color-panel-hover-solid);
-  transition: border-color var(--duration) var(--ease), background-color var(--duration) var(--ease);
+  border: 1px solid var(--clip-edge);
+  background: var(--clip-fill);
+  color: #eef4ff;
+  transition: border-color var(--duration) var(--ease), box-shadow var(--duration) var(--ease);
   touch-action: none;
 }
 .tl-clip:hover {
-  border-color: var(--border-hover);
-  background: var(--color-panel-hover-solid);
+  border-color: color-mix(in srgb, var(--color-indigo) 45%, white);
 }
 .tl-clip:active {
   cursor: grabbing;
@@ -362,7 +380,7 @@
 /* Drag reorder: the held clip floats with the pointer while neighbours slide to their new slots. */
 .tl-lane.drag-active .tl-clip {
   transition: left 180ms cubic-bezier(0.22, 0.61, 0.36, 1), border-color var(--duration) var(--ease),
-    background-color var(--duration) var(--ease), box-shadow 180ms var(--ease);
+    box-shadow 180ms var(--ease);
 }
 .tl-lane.drag-active .tl-clip.dragging {
   transition: none;
@@ -371,58 +389,124 @@
 .tl-lane .tl-clip.settling {
   z-index: 4;
   cursor: grabbing;
-  border-color: var(--accent-bright);
-  background: var(--selected-fill);
-  box-shadow: var(--shadow-flyout);
+  border-color: color-mix(in srgb, var(--color-indigo) 40%, white);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.32), var(--shadow-flyout);
 }
 .tl-lane .tl-clip.dragging {
-  transform: translateY(-1px);
+  pointer-events: none;
+  z-index: 20;
 }
-.tl-clip.kind-image {
-  background: var(--color-panel-hover-solid);
+.tl-drag-ghost {
+  position: fixed;
+  top: auto;
+  bottom: auto;
+  z-index: 9999;
+  pointer-events: none;
+  cursor: grabbing;
+  opacity: 0.97;
+  border-color: color-mix(in srgb, var(--color-indigo) 40%, white);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.38), var(--shadow-flyout);
 }
+.tl-clip.kind-video,
+.tl-clip.kind-image,
 .tl-clip.kind-audio {
-  background: var(--color-panel-solid);
+  background: var(--clip-fill);
+  border-color: var(--clip-edge);
+}
+.tl-clip.kind-video:hover,
+.tl-clip.kind-image:hover,
+.tl-clip.kind-audio:hover {
+  border-color: color-mix(in srgb, var(--color-indigo) 45%, white);
+}
+.tl-clip.kind-video::after,
+.tl-clip.kind-image::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 14px;
+  z-index: 2;
+  pointer-events: none;
+  background: var(--clip-bar);
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 .tl-clip.kind-text {
-  background: var(--color-panel-hover-solid);
+  background: var(--clip-fill);
+  border-color: var(--clip-edge);
 }
-.tl-clip.kind-image:hover,
-.tl-clip.kind-audio:hover,
 .tl-clip.kind-text:hover {
-  border-color: var(--border-hover);
-  background: var(--color-panel-hover-solid);
-}
-.tl-clip.kind-audio:hover {
-  background: var(--color-panel-solid);
+  border-color: color-mix(in srgb, var(--color-indigo) 45%, white);
 }
 .tl-clip.selected {
   z-index: 2;
-  border-color: var(--accent-bright);
-  background: var(--selected-fill);
-  box-shadow: inset 0 0 0 1px var(--selected-ring);
-}
-.tl-clip.kind-audio.selected,
-.tl-clip.kind-text.selected {
-  border-color: var(--accent-bright);
-  background: var(--selected-fill);
+  border-color: color-mix(in srgb, var(--color-indigo) 42%, white);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.28), 0 0 0 1px var(--accent-line);
 }
 
 .clip-thumb {
   position: absolute;
-  inset: 0;
+  left: 0;
+  right: 0;
+  top: 14px;
+  bottom: 14px;
   background-size: auto 100%;
   background-repeat: repeat-x;
-  opacity: 0.22;
+  background-position: left center;
+  opacity: 1;
   pointer-events: none;
 }
 .clip-wave {
   position: absolute;
-  inset: 6px 4px 4px;
+  left: 4px;
+  right: 4px;
+  top: 16px;
+  bottom: 16px;
   width: calc(100% - 8px);
-  height: calc(100% - 10px);
+  height: calc(100% - 32px);
   pointer-events: none;
-  fill: var(--wave-fill);
+  fill: rgba(226, 236, 255, 0.55);
+}
+.clip-topbar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 14px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px;
+  background: var(--clip-bar);
+  pointer-events: none;
+}
+.clip-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 10px;
+  font-weight: var(--font-weight-medium);
+  letter-spacing: -0.01em;
+  line-height: 1;
+  color: #f1f5ff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.3);
+}
+.clip-duration {
+  flex-shrink: 0;
+  font-family: var(--font-sans);
+  font-size: 9px;
+  font-weight: var(--font-weight-regular);
+  line-height: 1;
+  font-variant-numeric: tabular-nums lining-nums;
+  color: rgba(226, 236, 255, 0.78);
+  white-space: nowrap;
+}
+.tl-clip.kind-text .clip-topbar,
+.tl-clip.kind-audio .clip-topbar {
+  background: var(--clip-bar);
 }
 .clip-content {
   position: absolute;
@@ -468,8 +552,8 @@
 
 .clip-flag {
   position: absolute;
-  top: 4px;
-  right: 6px;
+  top: 17px;
+  right: 5px;
   z-index: 2;
   display: inline-flex;
   align-items: center;
@@ -494,8 +578,8 @@
   border: 1px solid var(--warning-line);
 }
 .clip-flag.speed + .clip-flag.kf {
-  right: 6px;
-  top: 23px;
+  right: 5px;
+  top: 34px;
 }
 
 .clip-handle {
@@ -518,7 +602,7 @@
 }
 .clip-handle span {
   width: 2px;
-  height: 18px;
+  height: 14px;
   border-radius: var(--radius-pills);
   background: var(--text-3);
   opacity: 0;
@@ -636,6 +720,21 @@
 }
 .tl-playhead-knob {
   display: none;
+}
+.tl-playhead.disabled {
+  opacity: 0.35;
+}
+
+/* ---- Box selection ------------------------------------------------------- */
+
+.tl-marquee {
+  position: fixed;
+  z-index: 10000;
+  pointer-events: none;
+  border: 1.5px solid var(--color-indigo);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--color-indigo) 18%, transparent);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
 }
 
 /* ---- Clip context menu ---------------------------------------------------- */

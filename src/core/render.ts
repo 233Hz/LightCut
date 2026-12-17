@@ -454,6 +454,45 @@ export function clipBaseBox(
   return { width: w * fit, height: h * fit };
 }
 
+export type ImageAnchor = 'center' | 'topLeft' | 'topRight' | 'bottomLeft' | 'bottomRight';
+
+/**
+ * Computes the centered x/y props that dock an image clip to a frame anchor with a
+ * small margin, keeping its aspect ratio. Optionally returns a new scale instead
+ * of the clip's current static scale (used by size presets).
+ */
+export function imagePlacement(
+  clip: Clip,
+  project: Project,
+  natural: { width: number; height: number } | undefined,
+  anchor: ImageAnchor,
+  scaleOverride?: number,
+): { x: number; y: number; scale: number } {
+  const base = clipBaseBox(clip, project, natural);
+  const scale = Math.max(0.01, scaleOverride ?? clip.props.scale);
+  const rot = ((clip.props.rotation ?? 0) * Math.PI) / 180;
+  const bw = base.width * scale;
+  const bh = base.height * scale;
+  const halfW = (Math.abs(Math.cos(rot)) * bw + Math.abs(Math.sin(rot)) * bh) / 2;
+  const halfH = (Math.abs(Math.sin(rot)) * bw + Math.abs(Math.cos(rot)) * bh) / 2;
+  const margin = Math.round(Math.min(project.width, project.height) * 0.05);
+  const left = -project.width / 2 + halfW + margin;
+  const right = project.width / 2 - halfW - margin;
+  const top = -project.height / 2 + halfH + margin;
+  const bottom = project.height / 2 - halfH - margin;
+
+  let x = 0;
+  let y = 0;
+  if (anchor === 'topLeft' || anchor === 'bottomLeft') x = left;
+  else if (anchor === 'topRight' || anchor === 'bottomRight') x = right;
+  if (anchor === 'topLeft' || anchor === 'topRight') y = top;
+  else if (anchor === 'bottomLeft' || anchor === 'bottomRight') y = bottom;
+  // Oversized images can invert the free span; centre them on that axis instead of flipping sides.
+  if (x !== 0 && left > right) x = 0;
+  if (y !== 0 && top > bottom) y = 0;
+  return { x: Math.round(x), y: Math.round(y), scale };
+}
+
 export function clampSourceToAsset(sourceTimeUs: number, assetDurationUs: number): number {
   if (assetDurationUs <= 0) return 0;
   return clamp(sourceTimeUs, 0, Math.max(0, assetDurationUs - 1_000));

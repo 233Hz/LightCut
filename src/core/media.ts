@@ -208,4 +208,4 @@ export function extractWaveform(buffer: AudioBuffer, buckets = 360): number[] {
 }
 
 export const MEDIA_US = US;
-export { inferKind };
+export { inferKind, isImageFile };

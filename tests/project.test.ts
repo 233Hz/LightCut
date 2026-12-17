@@ -1,18 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import {
   IMAGE_DEFAULT_US,
+  IMAGE_OVERLAY_DEFAULT_SCALE,
+  IMAGE_OVERLAY_MAX_SCALE,
+  IMAGE_OVERLAY_MIN_SCALE,
   MAX_SPEED,
   MIN_SPEED,
   MIN_TRANSITION_US,
   TEXT_DEFAULT_US,
   addAssetClip,
+  addImageOverlayClip,
   addTrack,
+  insertAssetClip,
   addTransition,
   applyPropValue,
   applyPropValues,
   clearKeyframes,
   createProject,
   createTextClip,
+  canMoveClipToTrack,
+  moveClipToTrack,
   deleteClip,
   duplicateClip,
   extractClipProject,
@@ -23,6 +30,7 @@ import {
   moveKeyframe,
   placeClip,
   removeKeyframe,
+  removeTrack,
   removeTransition,
   renameProject,
   reorderClip,
@@ -157,6 +165,339 @@ describe('addAssetClip / addTextClip / findPlacementStart', () => {
     expect(secs(findPlacementStart(track, -5 * US, 1 * US))).toBe(4);
     // Ignoring the clip itself lets it keep its slot.
     expect(secs(findPlacementStart(track, 5 * US, 5 * US, 'b'))).toBe(5);
+  });
+});
+
+describe('addImageOverlayClip', () => {
+  it('adds a scaled image overlay at the requested time on a new overlay track', () => {
+    const p = withClips([makeClip('v', 0, 10)]);
+    const asset = makeImageAsset();
+    const result = addImageOverlayClip(p, asset, { atUs: 2 * US })!;
+    expect(result).not.toBeNull();
+    expect(result.track.kind).toBe('overlay');
+    expect(result.clip.kind).toBe('image');
+    expect(result.clip.assetId).toBe(asset.id);
+    expect(result.clip.trackId).toBe(result.track.id);
+    expect(secs(result.clip.startUs)).toBe(2);
+    expect(result.clip.durationUs).toBe(IMAGE_DEFAULT_US);
+    expect(result.clip.props.scale).toBe(IMAGE_OVERLAY_DEFAULT_SCALE);
+    expect(result.clip.props.x).toBe(0);
+    expect(result.clip.props.y).toBe(0);
+    expect(result.project.tracks.map((t) => t.kind)).toEqual(['overlay', 'video', 'audio']);
+    // Original project is untouched.
+    expect(p.tracks.some((t) => t.kind === 'overlay')).toBe(false);
+  });
+
+  it('reuses a free overlay track and opens another when the span is occupied', () => {
+    const p = withClips([makeClip('v', 0, 10)]);
+    const first = addImageOverlayClip(p, makeImageAsset({ id: 'img-a' }), { atUs: 0 })!;
+    // Same span: needs its own overlay track so the image stays at the playhead.
+    const second = addImageOverlayClip(first.project, makeImageAsset({ id: 'img-b' }), { atUs: 0 })!;
+    expect(second.track.id).not.toBe(first.track.id);
+    expect(second.project.tracks.filter((t) => t.kind === 'overlay')).toHaveLength(2);
+    expect(secs(second.clip.startUs)).toBe(0);
+    // Once the first clip ends its track is free again and gets reused.
+    const third = addImageOverlayClip(second.project, makeImageAsset({ id: 'img-c' }), {
+      atUs: IMAGE_DEFAULT_US,
+    })!;
+    expect(third.project.tracks.filter((t) => t.kind === 'overlay')).toHaveLength(2);
+    expect(third.track.clips.some((c) => c.id === first.clip.id)).toBe(true);
+    expect(secs(third.clip.startUs)).toBe(secs(IMAGE_DEFAULT_US));
+  });
+
+  it('rejects non-image assets and clamps custom scale and duration', () => {
+    const p = createProject();
+    expect(addImageOverlayClip(p, makeVideoAsset())).toBeNull();
+    expect(addImageOverlayClip(p, makeAudioAsset())).toBeNull();
+    const huge = addImageOverlayClip(p, makeImageAsset(), { scale: 99, durationUs: 1 })!;
+    expect(huge.clip.props.scale).toBe(IMAGE_OVERLAY_MAX_SCALE);
+    expect(huge.clip.durationUs).toBe(100_000);
+    const tiny = addImageOverlayClip(p, makeImageAsset(), { scale: -1, durationUs: 2 * US })!;
+    expect(tiny.clip.props.scale).toBe(IMAGE_OVERLAY_MIN_SCALE);
+    expect(tiny.clip.durationUs).toBe(2 * US);
+  });
+});
+
+describe('removeTrack', () => {
+  it('removes an overlay track with its clips but keeps structural tracks', () => {
+    const withOverlay = addTrack(withClips([makeClip('v', 0, 4)]), 'overlay').project;
+    const overlayId = withOverlay.tracks.find((t) => t.kind === 'overlay')!.id;
+    const overlay = addAssetClip(withOverlay, makeImageAsset(), { atUs: 1 * US, trackId: overlayId })!;
+    const removed = removeTrack(overlay.project, overlayId);
+    expect(removed.tracks.some((t) => t.id === overlayId)).toBe(false);
+    expect(removed.tracks.find((t) => t.kind === 'video')!.clips).toHaveLength(1);
+    expect(findClip(removed, overlay.clip.id)).toBeNull();
+    // Main video/audio tracks and unknown ids are left untouched.
+    const videoTrackId = removed.tracks.find((t) => t.kind === 'video')!.id;
+    const audioTrackId = removed.tracks.find((t) => t.kind === 'audio')!.id;
+    expect(removeTrack(removed, videoTrackId)).toBe(removed);
+    expect(removeTrack(removed, audioTrackId)).toBe(removed);
+    expect(removeTrack(removed, 'missing')).toBe(removed);
+  });
+});
+
+describe('moveClipToTrack', () => {
+  it('moves an image from the main video track onto an overlay track, keeping free slots', () => {
+    const base = withClips([makeClip('v', 0, 10)]);
+    const videoTrackId = base.tracks.find((t) => t.kind === 'video')!.id;
+    const placed = addAssetClip(base, makeImageAsset(), { atUs: 10 * US, trackId: videoTrackId })!;
+    const imageId = placed.clip.id;
+    const withOverlay = addTrack(placed.project, 'overlay');
+    const overlayId = withOverlay.track.id;
+    // Occupy 1..5s on the overlay track: moving at 2s must land right after it.
+    const occupied = addAssetClip(withOverlay.project, makeImageAsset({ id: 'o1' }), {
+      atUs: 1 * US,
+      trackId: overlayId,
+    })!;
+    const moved = moveClipToTrack(occupied.project, imageId, overlayId, 2 * US);
+    const found = findClip(moved, imageId)!;
+    expect(found.track.id).toBe(overlayId);
+    expect(found.clip.trackId).toBe(overlayId);
+    expect(secs(found.clip.startUs)).toBe(5);
+    expect(secs(found.clip.durationUs)).toBe(4);
+    expect(findClip(moved, occupied.clip.id)!.clip.startUs).toBe(1 * US);
+    const video = moved.tracks.find((t) => t.id === videoTrackId)!;
+    expect(video.clips.some((c) => c.id === imageId)).toBe(false);
+    // A free target time is used exactly.
+    const free = moveClipToTrack(occupied.project, imageId, overlayId, 20 * US);
+    expect(secs(findClip(free, imageId)!.clip.startUs)).toBe(20);
+    // Moving within the same track, unknown clips or unknown tracks are no-ops.
+    expect(moveClipToTrack(occupied.project, imageId, videoTrackId, 0)).toBe(occupied.project);
+    expect(moveClipToTrack(occupied.project, 'missing', overlayId, 0)).toBe(occupied.project);
+    expect(moveClipToTrack(occupied.project, imageId, 'missing', 0)).toBe(occupied.project);
+  });
+
+  it('rejects incompatible tracks and drops transitions broken by the move', () => {
+    const p = withClips([makeClip('a', 0, 4), makeClip('b', 4, 4)]);
+    const withTr = addTransition(p, 'a', 'b', 'dissolve', 0.5 * US).project;
+    const overlay = addTrack(withTr, 'overlay').project;
+    const overlayId = overlay.tracks.find((t) => t.kind === 'overlay')!.id;
+    const moved = moveClipToTrack(overlay, 'b', overlayId, 4 * US);
+    expect(moved.transitions).toHaveLength(0);
+    expect(findClip(moved, 'b')!.track.kind).toBe('overlay');
+    // Audio never goes to a picture track; video never goes to the audio track.
+    const withAudio = addAssetClip(overlay, makeAudioAsset({ durationUs: 4 * US }), { atUs: 0 })!;
+    const audioTrackId = withAudio.track.id;
+    expect(canMoveClipToTrack(withAudio.clip, { kind: 'overlay' })).toBe(false);
+    expect(moveClipToTrack(withAudio.project, 'a', audioTrackId, 0)).toBe(withAudio.project);
+    expect(moveClipToTrack(withAudio.project, withAudio.clip.id, overlayId, 0)).toBe(withAudio.project);
+    // Text clips stay on text tracks.
+    const text = createTextClip(withAudio.project, { atUs: 0 });
+    expect(moveClipToTrack(text.project, text.clip.id, overlayId, 0)).toBe(text.project);
+  });
+
+  it('inserts a picture dragged onto the video track before the covered clip without splitting it', () => {
+    const base = withClips([makeClip('v', 0, 10)]);
+    const videoTrackId = base.tracks.find((t) => t.kind === 'video')!.id;
+    const overlay = addTrack(base, 'overlay').project;
+    const overlayId = overlay.tracks.find((t) => t.kind === 'overlay')!.id;
+    const placed = addAssetClip(overlay, makeImageAsset({ id: 'img' }), { atUs: 12 * US, trackId: overlayId })!;
+    const imageId = placed.clip.id;
+    const moved = moveClipToTrack(placed.project, imageId, videoTrackId, 3 * US);
+    const video = moved.tracks.find((t) => t.id === videoTrackId)!;
+    expect(video.clips.map((c) => [c.id, secs(c.startUs), secs(c.durationUs)])).toEqual([
+      [imageId, 0, 4],
+      ['v', 4, 10],
+    ]);
+    expect(moved.tracks.find((t) => t.id === overlayId)!.clips).toHaveLength(0);
+    expect(findClip(moved, imageId)!.clip.trackId).toBe(videoTrackId);
+    // Video clips dragged onto the main video track use the same insert behaviour.
+    const videoOverlay = addTrack(
+      withClips([makeClip('main', 0, 10), makeClip('overlay-v', 12, 3)]),
+      'overlay',
+    ).project;
+    // Move the overlay clip onto the overlay track first, then back to the video track.
+    const overlayTrack = videoOverlay.tracks.find((t) => t.kind === 'overlay')!;
+    const mainTrackId = videoOverlay.tracks.find((t) => t.kind === 'video')!.id;
+    const movedToOverlay = moveClipToTrack(videoOverlay, 'overlay-v', overlayTrack.id, 12 * US);
+    const movedBack = moveClipToTrack(movedToOverlay, 'overlay-v', mainTrackId, 2 * US);
+    const mainTrack = movedBack.tracks.find((t) => t.id === mainTrackId)!;
+    expect(mainTrack.clips.map((c) => [c.id, secs(c.startUs), secs(c.durationUs)])).toEqual([
+      ['overlay-v', 0, 3],
+      ['main', 3, 10],
+    ]);
+    // Explicit 'place' keeps the old free-slot behaviour for live drag previews.
+    const placedMode = moveClipToTrack(placed.project, imageId, videoTrackId, 3 * US, { mode: 'place' });
+    const placedVideo = placedMode.tracks.find((t) => t.id === videoTrackId)!;
+    expect(placedVideo.clips[0].id).toBe('v');
+    expect(secs(findClip(placedMode, imageId)!.clip.startUs)).toBe(10);
+    // Explicit insert mode inserts before the covered clip without splitting it.
+    const sameTrack = moveClipToTrack(placedMode, imageId, videoTrackId, 2 * US, { mode: 'insert' });
+    const sameVideo = sameTrack.tracks.find((t) => t.id === videoTrackId)!;
+    expect(sameVideo.clips.map((c) => [c.id, secs(c.startUs), secs(c.durationUs)])).toEqual([
+      [imageId, 0, 4],
+      ['v', 4, 10],
+    ]);
+  });
+
+  it('reserves a gap before a hovered clip and frees placement in gaps with auto mode', () => {
+    const base = withClips([makeClip('a', 0, 2), makeClip('b', 4, 3)]);
+    const videoTrackId = base.tracks[0].id;
+    const overlay = addTrack(base, 'overlay').project;
+    const overlayTrack = overlay.tracks.find((t) => t.kind === 'overlay')!;
+    const placed = addAssetClip(overlay, makeImageAsset({ id: 'img' }), { atUs: 0, trackId: overlayTrack.id })!;
+    const imageId = placed.clip.id;
+    // Hovering clip b opens a gap of the image's duration right before b.
+    const beforeB = moveClipToTrack(placed.project, imageId, videoTrackId, 99 * US, { beforeClipId: 'b' });
+    const video = beforeB.tracks.find((t) => t.id === videoTrackId)!;
+    expect(video.clips.map((c) => [c.id, secs(c.startUs), secs(c.durationUs)])).toEqual([
+      ['a', 0, 2],
+      [imageId, 4, 4],
+      ['b', 8, 3],
+    ]);
+    // Auto mode drops into a free gap without shifting other clips...
+    const withGap = addTrack(withClips([makeClip('a', 0, 2), makeClip('b', 8, 3)]), 'overlay').project;
+    const gapOverlayId = withGap.tracks.find((t) => t.kind === 'overlay')!.id;
+    const gapPlaced = addAssetClip(withGap, makeImageAsset({ id: 'img2' }), {
+      atUs: 0,
+      trackId: gapOverlayId,
+    })!;
+    const gapTrackId = withGap.tracks.find((t) => t.kind === 'video')!.id;
+    const free = moveClipToTrack(gapPlaced.project, gapPlaced.clip.id, gapTrackId, 3 * US, { mode: 'auto' });
+    expect(
+      free.tracks
+        .find((t) => t.id === gapTrackId)!
+        .clips.map((c) => [c.id, secs(c.startUs), secs(c.durationUs)]),
+    ).toEqual([
+      ['a', 0, 2],
+      [gapPlaced.clip.id, 3, 4],
+      ['b', 8, 3],
+    ]);
+    // ...and when it overlaps an existing clip it inserts before that clip (no split).
+    const overlapping = moveClipToTrack(gapPlaced.project, gapPlaced.clip.id, gapTrackId, 1 * US, { mode: 'auto' });
+    const overlapClips = overlapping.tracks.find((t) => t.id === gapTrackId)!.clips;
+    expect(overlapClips.map((c) => [c.id, secs(c.startUs), secs(c.durationUs)])).toEqual([
+      [gapPlaced.clip.id, 0, 4],
+      ['a', 4, 2],
+      ['b', 12, 3],
+    ]);
+  });
+
+  it('gives images dropped onto an overlay track the picture-in-picture default scale', () => {
+    const overlay = addTrack(createProject(), 'overlay').project;
+    const overlayId = overlay.tracks.find((t) => t.kind === 'overlay')!.id;
+    const added = addAssetClip(overlay, makeImageAsset(), { atUs: 0, trackId: overlayId })!;
+    expect(added.clip.props.scale).toBe(IMAGE_OVERLAY_DEFAULT_SCALE);
+    const videoId = overlay.tracks.find((t) => t.kind === 'video')!.id;
+    const full = addAssetClip(overlay, makeImageAsset(), { atUs: 0, trackId: videoId })!;
+    expect(full.clip.props.scale).toBe(1);
+  });
+});
+
+describe('insertAssetClip (drag & drop insert)', () => {
+  const spans = (clips: Array<{ id: string; startUs: number; durationUs: number }>) =>
+    clips.map((c) => [c.id, secs(c.startUs), secs(c.durationUs)]);
+
+  it('opens a gap before the covered clip and shifts it back whole instead of splitting it', () => {
+    const p = withClips([makeClip('a', 0, 10)]);
+    const videoTrackId = p.tracks.find((t) => t.kind === 'video')!.id;
+    const res = insertAssetClip(p, makeImageAsset({ id: 'img' }), { atUs: 3 * US, trackId: videoTrackId })!;
+    expect(res).not.toBeNull();
+    expect(res.clip.kind).toBe('image');
+    expect(res.clip.props.scale).toBe(1);
+    expect(spans(res.track.clips)).toEqual([
+      [res.clip.id, 0, 4],
+      ['a', 4, 10],
+    ]);
+    expect(res.track.clips[1].kind).toBe('video');
+    // Original is untouched.
+    expect(p.tracks[0].clips.map((c) => c.id)).toEqual(['a']);
+    expect(p.tracks[0].clips[0].durationUs).toBe(10 * US);
+  });
+
+  it('keeps transitions between clips shifted together', () => {
+    const p = withClips([makeClip('a', 0, 4), makeClip('b', 4, 4)]);
+    const withTr = addTransition(p, 'a', 'b', 'dissolve', 1 * US).project;
+    const videoTrackId = withTr.tracks.find((t) => t.kind === 'video')!.id;
+    const res = insertAssetClip(withTr, makeImageAsset(), { atUs: 2 * US, trackId: videoTrackId })!;
+    expect(res.project.transitions).toHaveLength(1);
+    expect(res.project.transitions[0].fromClipId).toBe('a');
+    expect(res.project.transitions[0].toClipId).toBe('b');
+    expect(spans(res.track.clips)).toEqual([
+      [res.clip.id, 0, 4],
+      ['a', 4, 4],
+      ['b', 8, 4],
+    ]);
+    expect(findClip(res.project, 'a')!.clip.startUs + findClip(res.project, 'a')!.clip.durationUs).toBe(
+      findClip(res.project, 'b')!.clip.startUs,
+    );
+  });
+
+  it('pushes later clips back when inserting at the start, in a gap or at a boundary', () => {
+    // atUs 0: no split, existing clip shifts by the inserted duration.
+    const head = withClips([makeClip('a', 0, 5)]);
+    const headRes = insertAssetClip(head, makeVideoAsset({ id: 'v2', durationUs: 2 * US }), {
+      atUs: 0,
+      trackId: head.tracks[0].id,
+    })!;
+    expect(spans(headRes.track.clips)).toEqual([
+      [headRes.clip.id, 0, 2],
+      ['a', 2, 5],
+    ]);
+
+    // Gap insertion: clips starting at/after the drop point move later.
+    const gapped = withClips([makeClip('a', 0, 2), makeClip('b', 5, 2)]);
+    const gapRes = insertAssetClip(gapped, makeImageAsset(), {
+      atUs: 2 * US,
+      trackId: gapped.tracks[0].id,
+    })!;
+    expect(spans(gapRes.track.clips)).toEqual([
+      ['a', 0, 2],
+      [gapRes.clip.id, 2, 4],
+      ['b', 9, 2],
+    ]);
+
+    // Exact end boundary: insert right after the clip without splitting it.
+    const endRes = insertAssetClip(gapped, makeImageAsset(), {
+      atUs: 7 * US,
+      trackId: gapped.tracks[0].id,
+    })!;
+    expect(spans(endRes.track.clips)).toEqual([
+      ['a', 0, 2],
+      ['b', 5, 2],
+      [endRes.clip.id, 7, 4],
+    ]);
+  });
+
+  it('snaps to the nearest clip edge when the drop point is too close to split', () => {
+    const p = withClips([makeClip('a', 0, 5)]);
+    const trackId = p.tracks[0].id;
+    const nearStart = insertAssetClip(p, makeImageAsset(), { atUs: 0.02 * US, trackId })!;
+    expect(nearStart.clip.startUs).toBe(0);
+    expect(spans(nearStart.track.clips)).toEqual([
+      [nearStart.clip.id, 0, 4],
+      ['a', 4, 5],
+    ]);
+    const nearEnd = insertAssetClip(p, makeImageAsset(), { atUs: 4.95 * US, trackId })!;
+    expect(nearEnd.clip.startUs).toBe(5 * US);
+    expect(spans(nearEnd.track.clips)).toEqual([
+      ['a', 0, 5],
+      [nearEnd.clip.id, 5, 4],
+    ]);
+  });
+
+  it('handles audio/overlay compatibility and rejects unusable assets', () => {
+    const p = createProject();
+    const videoTrackId = p.tracks.find((t) => t.kind === 'video')!.id;
+    const audio = addAssetClip(p, makeAudioAsset({ durationUs: 5 * US }), { atUs: 0 })!;
+    // Audio cannot be inserted into a picture track.
+    expect(insertAssetClip(audio.project, makeAudioAsset({ id: 'a2' }), { atUs: 1 * US, trackId: videoTrackId })).toBeNull();
+    // Audio inserted onto its own track at 1s opens a gap before the covered clip.
+    const audioRes = insertAssetClip(audio.project, makeAudioAsset({ id: 'a2', durationUs: 2 * US }), {
+      atUs: 1 * US,
+      trackId: audio.track.id,
+    })!;
+    expect(spans(audioRes.track.clips)).toEqual([
+      [audioRes.clip.id, 0, 2],
+      [audio.clip.id, 2, 5],
+    ]);
+    // Images inserted on overlay tracks keep the picture-in-picture default scale.
+    const overlay = addTrack(createProject(), 'overlay').project;
+    const overlayId = overlay.tracks.find((t) => t.kind === 'overlay')!.id;
+    const img = insertAssetClip(overlay, makeImageAsset(), { atUs: 0, trackId: overlayId })!;
+    expect(img.clip.props.scale).toBe(IMAGE_OVERLAY_DEFAULT_SCALE);
+    // Assets without a usable duration are rejected.
+    expect(insertAssetClip(p, makeVideoAsset({ durationUs: 0 }))).toBeNull();
   });
 });
 

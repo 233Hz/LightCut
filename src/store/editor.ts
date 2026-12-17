@@ -2,7 +2,9 @@ import { create } from 'zustand';
 import type {
   AnimatableProp,
   Asset,
+  Clip,
   Easing,
+  MediaFolder,
   Project,
   PropValues,
   TextStyle,
@@ -10,7 +12,11 @@ import type {
 } from '../core/types';
 import {
   addAssetClip,
+  addImageOverlayClip,
   addTransition,
+  insertAssetClip,
+  type ImageOverlayClipOptions,
+  type MoveClipToTrackOptions,
   applyPropValue,
   applyPropValues,
   createProject,
@@ -20,11 +26,13 @@ import {
   findClip,
   getProjectDuration,
   moveClip,
+  moveClipToTrack,
   moveKeyframe,
   removeKeyframe,
   removeTransition,
   renameProject,
   reorderClip,
+  removeTrack,
   resetProp,
   setClipPreservePitch,
   setClipSpeed,
@@ -45,7 +53,16 @@ import {
   MIN_SPEED,
 } from '../core/project';
 import { clamp } from '../core/time';
-import { probeFile, extractWaveform } from '../core/media';
+import { probeFile, extractWaveform, isImageFile } from '../core/media';
+import {
+  FOLDER_ALL,
+  FOLDER_NAME_MAX,
+  FOLDER_UNFILED,
+  createFolderRecord,
+  normalizeAssetFolders,
+  normalizeFolders,
+  type MediaKindFilter,
+} from '../core/library';
 import { runtime } from '../core/runtime';
 import {
   deleteAssetFile,
@@ -77,6 +94,7 @@ export interface ToastMessage {
 
 interface ApplyOptions {
   selectClipId?: string | null;
+  selectClipIds?: string[];
   selectTransitionId?: string | null;
   seekUs?: number;
   pause?: boolean;
@@ -85,7 +103,12 @@ interface ApplyOptions {
 export interface EditorState {
   project: Project;
   assets: Asset[];
+  folders: MediaFolder[];
+  /** Media library view filters (not persisted with the snapshot). */
+  mediaKind: MediaKindFilter;
+  activeFolderId: string;
   selectedClipId: string | null;
+  selectedClipIds: string[];
   selectedTransitionId: string | null;
   past: Project[];
   future: Project[];
@@ -105,8 +128,18 @@ export interface EditorState {
     assetId: string,
     options?: { atUs?: number; preferOverlay?: boolean; trackId?: string },
   ) => void;
+  /** Drag & drop insert: pushes later clips on the target track to make room at `atUs`. */
+  insertAssetToTimeline: (
+    assetId: string,
+    options?: { atUs?: number; trackId?: string; beforeClipId?: string },
+  ) => void;
   addText: () => void;
+  /** Overlays an image asset on the current frame (falls back to the main track when it is empty). */
+  addImageToFrame: (assetId: string, options?: ImageOverlayClipOptions) => void;
+  /** Imports image files and immediately overlays them on the current frame. */
+  importImagesToFrame: (files: File[]) => Promise<void>;
   selectClip: (clipId: string | null) => void;
+  selectClips: (clipIds: string[]) => void;
   selectTransition: (transitionId: string | null) => void;
   clearSelection: () => void;
   splitSelected: () => void;
@@ -129,6 +162,14 @@ export interface EditorState {
   endGesture: () => void;
   moveClipLive: (clipId: string, startUs: number) => void;
   reorderClipLive: (clipId: string, targetIndex: number) => void;
+  moveClipToTrackLive: (clipId: string, targetTrackId: string, startUs: number, mode?: 'place' | 'insert') => void;
+  /** Recomputes a cross-track drag preview from the gesture's base project (deterministic, no residue). */
+  previewClipMoveLive: (
+    clipId: string,
+    targetTrackId: string,
+    startUs: number,
+    options?: MoveClipToTrackOptions,
+  ) => void;
   trimClipLive: (clipId: string, edge: 'start' | 'end', edgeUs: number) => void;
   applyProp: (clipId: string, prop: AnimatableProp, value: number) => void;
   applyProps: (clipId: string, patch: Partial<PropValues>) => void;
@@ -149,7 +190,17 @@ export interface EditorState {
   addTransitionAtCut: (fromClipId: string, toClipId: string, type?: TransitionType) => void;
   setTransitionType: (transitionId: string, type: TransitionType) => void;
   removeTransitionById: (transitionId: string) => void;
-  ensureOverlayTrack: () => string | null;
+  /** Adds a new overlay (picture / picture-in-picture) track above the main video. */
+  addOverlayTrack: () => string | null;
+  deleteTrack: (trackId: string) => void;
+
+  // Media library organization
+  setMediaKind: (kind: MediaKindFilter) => void;
+  setActiveFolder: (folderId: string) => void;
+  createFolder: (name?: string) => string;
+  renameFolder: (folderId: string, name: string) => boolean;
+  deleteFolder: (folderId: string) => void;
+  moveAssetToFolder: (assetId: string, folderId: string | null) => void;
 }
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -167,6 +218,7 @@ function scheduleSave(): void {
       version: 1,
       project: state.project,
       assets: state.assets,
+      folders: state.folders,
     };
     saveSnapshot(snapshot).catch((err) => console.warn('[save] failed', err));
   }, 450);
@@ -190,12 +242,17 @@ export const useEditorStore = create<EditorState>()((set, get) => {
     project: Project,
     clipId: string | null,
     transitionId: string | null,
-  ): { selectedClipId: string | null; selectedTransitionId: string | null } => {
+    clipIds?: string[],
+  ): { selectedClipId: string | null; selectedClipIds: string[]; selectedTransitionId: string | null } => {
     const clipOk = clipId ? Boolean(findClip(project, clipId)) : false;
     const trOk = transitionId ? project.transitions.some((t) => t.id === transitionId) : false;
+    const sourceIds = clipIds ?? (clipOk && clipId ? [clipId] : []);
+    const selectedClipIds = Array.from(new Set(sourceIds)).filter((id) => Boolean(findClip(project, id)));
+    const primary = clipOk ? clipId : (selectedClipIds[selectedClipIds.length - 1] ?? null);
     return {
-      selectedClipId: clipOk ? clipId : null,
-      selectedTransitionId: !clipOk && trOk ? transitionId : null,
+      selectedClipId: primary,
+      selectedClipIds,
+      selectedTransitionId: !primary && trOk ? transitionId : null,
     };
   };
 
@@ -216,8 +273,19 @@ export const useEditorStore = create<EditorState>()((set, get) => {
     const project = normalizeProject(produced);
     const selection = sanitizeSelection(
       project,
-      options.selectClipId !== undefined ? options.selectClipId : fresh.selectedClipId,
+      options.selectClipId !== undefined
+        ? options.selectClipId
+        : options.selectClipIds !== undefined
+          ? (options.selectClipIds[options.selectClipIds.length - 1] ?? null)
+          : fresh.selectedClipId,
       options.selectTransitionId !== undefined ? options.selectTransitionId : fresh.selectedTransitionId,
+      options.selectClipIds !== undefined
+        ? options.selectClipIds
+        : options.selectClipId !== undefined
+          ? options.selectClipId
+            ? [options.selectClipId]
+            : []
+          : fresh.selectedClipIds,
     );
     set({
       project,
@@ -243,8 +311,19 @@ export const useEditorStore = create<EditorState>()((set, get) => {
     const project = normalizeProject(produced);
     const selection = sanitizeSelection(
       project,
-      options.selectClipId !== undefined ? options.selectClipId : state.selectedClipId,
+      options.selectClipId !== undefined
+        ? options.selectClipId
+        : options.selectClipIds !== undefined
+          ? (options.selectClipIds[options.selectClipIds.length - 1] ?? null)
+          : state.selectedClipId,
       options.selectTransitionId !== undefined ? options.selectTransitionId : state.selectedTransitionId,
+      options.selectClipIds !== undefined
+        ? options.selectClipIds
+        : options.selectClipId !== undefined
+          ? options.selectClipId
+            ? [options.selectClipId]
+            : []
+          : state.selectedClipIds,
     );
     set({ project, ...selection });
     return true;
@@ -253,7 +332,11 @@ export const useEditorStore = create<EditorState>()((set, get) => {
   return {
     project: createProject(),
     assets: [],
+    folders: [],
+    mediaKind: 'all',
+    activeFolderId: FOLDER_ALL,
     selectedClipId: null,
+    selectedClipIds: [],
     selectedTransitionId: null,
     past: [],
     future: [],
@@ -272,9 +355,12 @@ export const useEditorStore = create<EditorState>()((set, get) => {
         const snapshot = await loadSnapshot();
         if (snapshot && snapshot.project && Array.isArray(snapshot.assets)) {
           const project = normalizeProject(snapshot.project);
+          const folders = normalizeFolders(snapshot.folders);
+          const assets = normalizeAssetFolders(snapshot.assets, folders);
           set({
             project,
-            assets: snapshot.assets,
+            assets,
+            folders,
             hydrated: true,
             past: [],
             future: [],
@@ -296,6 +382,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
         past: [],
         future: [],
         selectedClipId: null,
+        selectedClipIds: [],
         selectedTransitionId: null,
         gestureBase: null,
       });
@@ -334,7 +421,11 @@ export const useEditorStore = create<EditorState>()((set, get) => {
 
     addAsset: (asset, file) => {
       runtime.registerFile(asset.id, file);
-      set((s) => ({ assets: [...s.assets, asset] }));
+      const state = get();
+      // Assets imported while a folder is open are filed there automatically.
+      const targetFolder = state.folders.find((f) => f.id === state.activeFolderId);
+      const stored: Asset = targetFolder ? { ...asset, folderId: targetFolder.id } : asset;
+      set((s) => ({ assets: [...s.assets, stored] }));
       scheduleSave();
       if (asset.hasAudioTrack) {
         void runtime.getAudioBuffer(asset.id).then((buffer) => {
@@ -378,6 +469,26 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       });
     },
 
+    insertAssetToTimeline: (assetId, options = {}) => {
+      pauseForEdit();
+      const state = get();
+      const asset = state.assets.find((a) => a.id === assetId);
+      if (!asset) return;
+      const result = insertAssetClip(state.project, asset, options);
+      if (!result) {
+        get().showToast('无法将该素材放到这个轨道', 'error');
+        return;
+      }
+      const playhead = useClock.getState().timeUs;
+      const inside = playhead >= result.clip.startUs && playhead < result.clip.startUs + result.clip.durationUs;
+      apply(() => result.project, {
+        selectClipId: result.clip.id,
+        selectTransitionId: null,
+        seekUs: inside ? playhead : result.clip.startUs,
+        pause: false,
+      });
+    },
+
     addText: () => {
       pauseForEdit();
       const state = get();
@@ -390,13 +501,95 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       });
     },
 
+    addImageToFrame: (assetId, options = {}) => {
+      pauseForEdit();
+      const state = get();
+      const asset = state.assets.find((a) => a.id === assetId);
+      if (!asset || asset.kind !== 'image') {
+        get().showToast('只能将图片添加到画面', 'error');
+        return;
+      }
+      const playhead = useClock.getState().timeUs;
+      const atUs = Math.max(0, Math.round(options.atUs ?? playhead));
+      const mainVideo = state.project.tracks.find((t) => t.kind === 'video');
+      let result: { project: Project; clip: Clip } | null = null;
+      if (mainVideo && mainVideo.clips.length === 0) {
+        // No main video yet: the image becomes the base picture at full frame.
+        result = addAssetClip(state.project, asset, { atUs, trackId: mainVideo.id });
+      }
+      if (!result) {
+        result = addImageOverlayClip(state.project, asset, {
+          atUs,
+          durationUs: options.durationUs,
+          scale: options.scale,
+        });
+      }
+      if (!result) {
+        get().showToast('无法把图片添加到画面', 'error');
+        return;
+      }
+      const inside = playhead >= result.clip.startUs && playhead < result.clip.startUs + result.clip.durationUs;
+      apply(() => result!.project, {
+        selectClipId: result!.clip.id,
+        selectTransitionId: null,
+        seekUs: inside ? playhead : result!.clip.startUs,
+        pause: false,
+      });
+    },
+
+    importImagesToFrame: async (files) => {
+      if (files.length === 0) return;
+      pauseForEdit();
+      for (const file of files) {
+        if (!isImageFile(file)) {
+          get().showToast(`「${file.name}」不是图片文件，无法添加到画面`, 'error');
+          continue;
+        }
+        set((s) => ({ importingCount: s.importingCount + 1 }));
+        try {
+          const asset = await probeFile(file);
+          if (asset.kind !== 'image') {
+            get().showToast(`「${file.name}」不是图片文件，无法添加到画面`, 'error');
+            continue;
+          }
+          try {
+            await saveAssetFile(asset.id, file);
+          } catch (error) {
+            console.warn('[import] could not persist asset file', error);
+            throw new Error(`无法在本机浏览器中保存「${file.name}」（存储空间不足或被禁用），图片未添加`);
+          }
+          get().addAsset(asset, file);
+          get().addImageToFrame(asset.id, { atUs: Math.round(useClock.getState().timeUs) });
+          if (asset.warning) get().showToast(asset.warning, 'info');
+        } catch (err) {
+          const message = err instanceof Error ? err.message : '添加图片失败';
+          get().showToast(message, 'error');
+        } finally {
+          set((s) => ({ importingCount: Math.max(0, s.importingCount - 1) }));
+        }
+      }
+    },
+
     selectClip: (clipId) => {
-      set({ selectedClipId: clipId, selectedTransitionId: null });
+      set({
+        selectedClipId: clipId,
+        selectedClipIds: clipId ? [clipId] : [],
+        selectedTransitionId: null,
+      });
+    },
+    selectClips: (clipIds) => {
+      const state = get();
+      const valid = Array.from(new Set(clipIds)).filter((id) => Boolean(findClip(state.project, id)));
+      set({
+        selectedClipIds: valid,
+        selectedClipId: valid.length > 0 ? valid[valid.length - 1] : null,
+        selectedTransitionId: null,
+      });
     },
     selectTransition: (transitionId) => {
-      set({ selectedTransitionId: transitionId, selectedClipId: null });
+      set({ selectedTransitionId: transitionId, selectedClipId: null, selectedClipIds: [] });
     },
-    clearSelection: () => set({ selectedClipId: null, selectedTransitionId: null }),
+    clearSelection: () => set({ selectedClipId: null, selectedClipIds: [], selectedTransitionId: null }),
 
     splitSelected: () => {
       pauseForEdit();
@@ -433,13 +626,28 @@ export const useEditorStore = create<EditorState>()((set, get) => {
         apply((p) => removeTransition(p, id), { selectTransitionId: null, pause: false });
         return;
       }
-      const clipId = state.selectedClipId;
-      if (!clipId) return;
-      apply((p) => deleteClip(p, clipId, ripple), {
-        selectClipId: null,
-        selectTransitionId: null,
-        pause: false,
-      });
+      const clipIds =
+        state.selectedClipIds.length > 0
+          ? state.selectedClipIds
+          : state.selectedClipId
+            ? [state.selectedClipId]
+            : [];
+      if (clipIds.length === 0) return;
+      apply(
+        (p) => {
+          let next = p;
+          for (const clipId of clipIds) {
+            if (findClip(next, clipId)) next = deleteClip(next, clipId, ripple);
+          }
+          return next;
+        },
+        {
+          selectClipId: null,
+          selectClipIds: [],
+          selectTransitionId: null,
+          pause: false,
+        },
+      );
     },
 
     duplicateSelected: () => {
@@ -464,7 +672,12 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       const state = get();
       const previous = state.past[state.past.length - 1];
       if (!previous) return;
-      const selection = sanitizeSelection(previous, state.selectedClipId, state.selectedTransitionId);
+      const selection = sanitizeSelection(
+        previous,
+        state.selectedClipId,
+        state.selectedTransitionId,
+        state.selectedClipIds,
+      );
       set({
         project: previous,
         past: state.past.slice(0, -1),
@@ -480,7 +693,7 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       const state = get();
       const next = state.future[0];
       if (!next) return;
-      const selection = sanitizeSelection(next, state.selectedClipId, state.selectedTransitionId);
+      const selection = sanitizeSelection(next, state.selectedClipId, state.selectedTransitionId, state.selectedClipIds);
       set({
         project: next,
         past: [...state.past.slice(-49), state.project],
@@ -540,7 +753,12 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       if (!base) return;
       if (state.project !== base) {
         const project = normalizeProject(state.project);
-        const selection = sanitizeSelection(project, state.selectedClipId, state.selectedTransitionId);
+        const selection = sanitizeSelection(
+          project,
+          state.selectedClipId,
+          state.selectedTransitionId,
+          state.selectedClipIds,
+        );
         set({
           project,
           gestureBase: null,
@@ -561,6 +779,17 @@ export const useEditorStore = create<EditorState>()((set, get) => {
 
     reorderClipLive: (clipId, targetIndex) => {
       liveUpdate((p) => reorderClip(p, clipId, targetIndex), { selectClipId: clipId });
+    },
+
+    moveClipToTrackLive: (clipId, targetTrackId, startUs, mode) => {
+      liveUpdate((p) => moveClipToTrack(p, clipId, targetTrackId, startUs, mode ? { mode } : {}), {
+        selectClipId: clipId,
+      });
+    },
+
+    previewClipMoveLive: (clipId, targetTrackId, startUs, options = {}) => {
+      const base = get().gestureBase ?? get().project;
+      liveUpdate(() => moveClipToTrack(base, clipId, targetTrackId, startUs, options), { selectClipId: clipId });
     },
 
     trimClipLive: (clipId, edge, edgeUs) => {
@@ -666,12 +895,95 @@ export const useEditorStore = create<EditorState>()((set, get) => {
       });
     },
 
-    ensureOverlayTrack: () => {
-      const existing = get().project.tracks.find((t) => t.kind === 'overlay');
-      if (existing) return existing.id;
+    addOverlayTrack: () => {
       const result = addTrack(get().project, 'overlay');
       const ok = apply(() => result.project);
-      return ok ? result.track.id : null;
+      if (!ok) return null;
+      get().showToast(`已添加叠加轨道「${result.track.name}」`, 'info');
+      return result.track.id;
+    },
+
+    deleteTrack: (trackId) => {
+      pauseForEdit();
+      apply((p) => removeTrack(p, trackId), { pause: false });
+    },
+
+    // ---- Media library organization ---------------------------------------
+    setMediaKind: (kind) => set({ mediaKind: kind }),
+
+    setActiveFolder: (folderId) => {
+      const state = get();
+      if (folderId === FOLDER_ALL || folderId === FOLDER_UNFILED) {
+        set({ activeFolderId: folderId });
+        return;
+      }
+      if (state.folders.some((f) => f.id === folderId)) set({ activeFolderId: folderId });
+    },
+
+    createFolder: (name) => {
+      const folder = createFolderRecord(get().folders, name);
+      set((s) => ({ folders: [...s.folders, folder], activeFolderId: folder.id }));
+      scheduleSave();
+      return folder.id;
+    },
+
+    renameFolder: (folderId, rawName) => {
+      const name = rawName.trim().slice(0, FOLDER_NAME_MAX);
+      const state = get();
+      const folder = state.folders.find((f) => f.id === folderId);
+      if (!folder) return false;
+      if (!name) {
+        get().showToast('文件夹名称不能为空', 'info');
+        return false;
+      }
+      if (name === folder.name) return true;
+      if (state.folders.some((f) => f.id !== folderId && f.name === name)) {
+        get().showToast('已存在同名文件夹', 'error');
+        return false;
+      }
+      set({ folders: state.folders.map((f) => (f.id === folderId ? { ...f, name } : f)) });
+      scheduleSave();
+      return true;
+    },
+
+    deleteFolder: (folderId) => {
+      const state = get();
+      const folder = state.folders.find((f) => f.id === folderId);
+      if (!folder) return;
+      const folders = state.folders.filter((f) => f.id !== folderId);
+      const assets = state.assets.map((asset) => {
+        if (asset.folderId !== folderId) return asset;
+        const { folderId: _drop, ...rest } = asset;
+        return rest;
+      });
+      const activeFolderId =
+        state.activeFolderId === folderId || (state.activeFolderId === FOLDER_UNFILED && folders.length === 0)
+          ? FOLDER_ALL
+          : state.activeFolderId;
+      set({ folders, assets, activeFolderId });
+      scheduleSave();
+      get().showToast(`已删除文件夹「${folder.name}」，其中的素材已移回未分类`, 'info');
+    },
+
+    moveAssetToFolder: (assetId, folderId) => {
+      const state = get();
+      const asset = state.assets.find((a) => a.id === assetId);
+      if (!asset) return;
+      const folder = folderId ? state.folders.find((f) => f.id === folderId) : undefined;
+      if (folderId && !folder) return;
+      if ((asset.folderId ?? null) === (folder?.id ?? null)) return;
+      const assets = state.assets.map((a) => {
+        if (a.id !== assetId) return a;
+        if (folder) return { ...a, folderId: folder.id };
+        const { folderId: _drop, ...rest } = a;
+        return rest;
+      });
+      set({ assets });
+      scheduleSave();
+      get().showToast(
+        folder ? `已将「${asset.name}」移到文件夹「${folder.name}」` : `已将「${asset.name}」移到未分类`,
+        'info',
+      );
     },
   };
 });

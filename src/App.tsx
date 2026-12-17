@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { Loader2, Upload } from 'lucide-react';
+import { ImagePlus, Loader2, Upload } from 'lucide-react';
 import { US } from './core/time';
 import { getProjectDuration } from './core/project';
+import { isImageFile } from './core/media';
 import { requestPersistentStorage } from './core/storage';
 import { previewEngine } from './engine/preview';
 import { useExportStore } from './engine/exporter';
@@ -21,9 +22,15 @@ function hasFiles(e: DragEvent): boolean {
   return Array.from(dt.types).includes('Files');
 }
 
+function isOverPreviewStage(target: EventTarget | null): boolean {
+  const el = target instanceof Element ? target : null;
+  return Boolean(el?.closest('.preview-stage'));
+}
+
 export default function App() {
   const hydrated = useEditorStore((s) => s.hydrated);
   const [fileDrag, setFileDrag] = useState(false);
+  const [dropTarget, setDropTarget] = useState<'library' | 'frame'>('library');
 
   useEffect(() => {
     void useEditorStore.getState().init();
@@ -42,19 +49,30 @@ export default function App() {
       if (!hasFiles(e)) return;
       e.preventDefault();
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      const target = isOverPreviewStage(e.target) ? 'frame' : 'library';
+      setDropTarget((prev) => (prev === target ? prev : target));
     };
     const onLeave = (e: DragEvent) => {
       if (!hasFiles(e)) return;
       depth = Math.max(0, depth - 1);
-      if (depth === 0) setFileDrag(false);
+      if (depth === 0) {
+        setFileDrag(false);
+        setDropTarget('library');
+      }
     };
     const onDrop = (e: DragEvent) => {
       if (!hasFiles(e)) return;
       e.preventDefault();
       depth = 0;
+      const overPreview = isOverPreviewStage(e.target);
       setFileDrag(false);
-      const files = e.dataTransfer?.files;
-      if (files && files.length > 0) void useEditorStore.getState().importFiles(Array.from(files));
+      setDropTarget('library');
+      const files = Array.from(e.dataTransfer?.files ?? []);
+      if (files.length === 0) return;
+      const editor = useEditorStore.getState();
+      // Images dropped onto the preview are added straight onto the current frame.
+      if (overPreview && files.every(isImageFile)) void editor.importImagesToFrame(files);
+      else void editor.importFiles(files);
     };
     window.addEventListener('dragenter', onEnter);
     window.addEventListener('dragover', onOver);
@@ -185,9 +203,19 @@ export default function App() {
       {fileDrag && (
         <div className="drop-overlay">
           <div className="drop-card">
-            <Upload size={34} />
-            <div className="drop-title">松开鼠标导入素材</div>
-            <div className="drop-sub">视频 · 音频 · 图片，仅在本机浏览器内处理</div>
+            {dropTarget === 'frame' ? (
+              <>
+                <ImagePlus size={34} />
+                <div className="drop-title">松开鼠标把图片添加到画面</div>
+                <div className="drop-sub">图片会叠加在播放头位置，可拖动、缩放与设置关键帧</div>
+              </>
+            ) : (
+              <>
+                <Upload size={34} />
+                <div className="drop-title">松开鼠标导入素材</div>
+                <div className="drop-sub">视频 · 音频 · 图片，仅在本机浏览器内处理</div>
+              </>
+            )}
           </div>
         </div>
       )}

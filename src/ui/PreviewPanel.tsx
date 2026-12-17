@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   ChevronFirst,
   ChevronLast,
   ChevronLeft,
   ChevronRight,
   Clapperboard,
+  ImagePlus,
   Loader2,
   Pause,
   Play,
@@ -21,6 +22,7 @@ import { previewEngine } from '../engine/preview';
 import { useClock } from '../engine/clock';
 import { useEditorStore } from '../store/editor';
 import { useElementSize, usePausedPlayhead } from './hooks';
+import { ASSET_IMAGE_MIME, ASSET_MIME } from './dnd';
 import { isZoomGesture, zoomFactorFromWheel } from './zoom';
 
 const MIN_CLIP_SCALE = 0.1;
@@ -269,6 +271,7 @@ export function PreviewPanel() {
   const project = useEditorStore((s) => s.project);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [stageRef, stageSize] = useElementSize<HTMLDivElement>();
+  const [assetDragOver, setAssetDragOver] = useState(false);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -337,8 +340,8 @@ export function PreviewPanel() {
       const w = 640;
       return { w, h: Math.round(w / ar) };
     }
-    const maxW = Math.max(120, stageSize.width - 56);
-    const maxH = Math.max(90, stageSize.height - 44);
+    const maxW = Math.max(120, stageSize.width - 16);
+    const maxH = Math.max(90, stageSize.height - 12);
     let w = maxW;
     let h = w / ar;
     if (h > maxH) {
@@ -350,9 +353,41 @@ export function PreviewPanel() {
 
   const clipCount = project.tracks.reduce((n, t) => n + t.clips.length, 0);
 
+  // ---- Image assets dragged from the media library onto the frame ----------
+  const onAssetDragOver = (e: ReactDragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer.types.includes(ASSET_IMAGE_MIME)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    if (!assetDragOver) setAssetDragOver(true);
+  };
+  const onAssetDragLeave = (e: ReactDragEvent<HTMLDivElement>) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setAssetDragOver(false);
+  };
+  const onAssetDrop = (e: ReactDragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer.types.includes(ASSET_IMAGE_MIME)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setAssetDragOver(false);
+    const assetId = e.dataTransfer.getData(ASSET_MIME) || e.dataTransfer.getData(ASSET_IMAGE_MIME);
+    if (!assetId) return;
+    const state = useEditorStore.getState();
+    const asset = state.assets.find((a) => a.id === assetId);
+    if (!asset || asset.kind !== 'image') {
+      state.showToast('只有图片可以添加到画面', 'info');
+      return;
+    }
+    state.addImageToFrame(asset.id, { atUs: useClock.getState().timeUs });
+  };
+
   return (
     <section className="preview-panel">
-      <div className="preview-stage" ref={stageRef}>
+      <div
+        className={clsx('preview-stage', assetDragOver && 'asset-drop')}
+        ref={stageRef}
+        onDragOver={onAssetDragOver}
+        onDragLeave={onAssetDragLeave}
+        onDrop={onAssetDrop}
+      >
         <div className="preview-frame" style={{ width: frame.w, height: frame.h }}>
           <canvas ref={canvasRef} className="preview-canvas" />
           {clipCount === 0 && (
@@ -366,6 +401,12 @@ export function PreviewPanel() {
           )}
           <SelectionOverlay frameW={frame.w} frameH={frame.h} project={project} />
         </div>
+        {assetDragOver && (
+          <div className="preview-drop-hint">
+            <ImagePlus size={18} />
+            松开鼠标把图片叠加到画面
+          </div>
+        )}
       </div>
       <TransportBar />
     </section>

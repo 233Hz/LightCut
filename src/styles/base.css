@@ -446,7 +446,7 @@ textarea:focus-visible {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 256px minmax(0, 1fr) 320px;
+  grid-template-columns: 320px minmax(0, 1fr) 380px;
   gap: 0;
   padding: 0;
 }
@@ -1052,7 +1052,7 @@ textarea:focus-visible {
 
 @media (max-width: 1240px) {
   .workspace {
-    grid-template-columns: 240px minmax(0, 1fr) 296px;
+    grid-template-columns: 288px minmax(0, 1fr) 336px;
   }
   .local-pill {
     display: none;
@@ -1067,7 +1067,7 @@ textarea:focus-visible {
     display: none;
   }
   .workspace {
-    grid-template-columns: 208px minmax(0, 1fr) 256px;
+    grid-template-columns: 248px minmax(0, 1fr) 296px;
   }
 }
 

@@ -1,5 +1,12 @@
 export type AssetKind = 'video' | 'audio' | 'image';
 
+/** User-created folder inside the media library. */
+export interface MediaFolder {
+  id: string;
+  name: string;
+  createdAt: number;
+}
+
 export interface Asset {
   id: string;
   name: string;
@@ -19,6 +26,8 @@ export interface Asset {
   waveform?: number[];
   warning?: string;
   createdAt: number;
+  /** Media library folder; undefined means unfiled. */
+  folderId?: string;
 }
 
 export type TrackKind = 'video' | 'overlay' | 'text' | 'audio';

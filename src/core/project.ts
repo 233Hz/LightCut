@@ -28,6 +28,10 @@ import {
 
 export const IMAGE_DEFAULT_US = secToUs(4);
 export const TEXT_DEFAULT_US = secToUs(3);
+/** Default on-screen size of an image added on top of the video frame (fraction of the contained frame). */
+export const IMAGE_OVERLAY_DEFAULT_SCALE = 0.35;
+export const IMAGE_OVERLAY_MIN_SCALE = 0.05;
+export const IMAGE_OVERLAY_MAX_SCALE = 8;
 export const MIN_TRANSITION_US = 100_000;
 export const MAX_TRANSITION_US = secToUs(3);
 export const MIN_SPEED = 0.25;
@@ -189,6 +193,20 @@ export function addTrack(project: Project, kind: TrackKind): { project: Project;
   return { project: touch(next), track };
 }
 
+/**
+ * Removes an overlay track (along with its clips). Main video, audio and text tracks
+ * are structural and cannot be removed.
+ */
+export function removeTrack(project: Project, trackId: string): Project {
+  const index = project.tracks.findIndex((t) => t.id === trackId);
+  if (index < 0) return project;
+  if (project.tracks[index].kind !== 'overlay') return project;
+  const next = cloneProject(project);
+  next.tracks.splice(index, 1);
+  next.transitions = validateTransitions(next);
+  return touch(next);
+}
+
 function baseClip(asset: Asset, trackId: string, kind: Clip['kind'], durationUs: number): Clip {
   return {
     id: uid('clip'),
@@ -237,11 +255,97 @@ export function addAssetClip(
 
   const kind: Clip['kind'] = asset.kind === 'image' ? 'image' : isAudio ? 'audio' : 'video';
   const clip = baseClip(asset, track.id, kind, durationUs);
+  // Images added to an overlay track behave like picture-in-picture by default.
+  if (kind === 'image' && track.kind === 'overlay') clip.props.scale = IMAGE_OVERLAY_DEFAULT_SCALE;
   const preferred = options.atUs ?? getTrackEnd(track);
   clip.startUs = findPlacementStart(track, preferred, durationUs);
   track.clips.push(clip);
   track.clips.sort((a, b) => a.startUs - b.startUs);
   return { project: touch(next), clip, track };
+}
+
+export interface InsertAssetClipOptions {
+  atUs?: number;
+  trackId?: string;
+  /** Hovered clip on the target track: insert directly before it, opening a gap by shifting it and later clips. */
+  beforeClipId?: string;
+}
+
+/** Snap an insertion time onto a clip edge when the point is too close to split there. */
+function snapInsertionTime(
+  clips: ReadonlyArray<Pick<Clip, 'id' | 'startUs' | 'durationUs'>>,
+  rawAtUs: number,
+  ignoreClipId?: string,
+): number {
+  let atUs = Math.max(0, roundUs(rawAtUs));
+  for (const c of clips) {
+    if (c.id === ignoreClipId) continue;
+    const end = c.startUs + c.durationUs;
+    if (c.startUs < atUs && atUs < end) {
+      const minSide = Math.min(MIN_CLIP_US, c.durationUs / 2);
+      const local = atUs - c.startUs;
+      if (local < minSide) atUs = c.startUs;
+      else if (c.durationUs - local < minSide) atUs = end;
+      break;
+    }
+  }
+  return atUs;
+}
+
+/**
+ * Inserts an asset clip on the target track (insert editing, used by drag & drop):
+ * dropping onto an existing clip opens a gap of the new clip's duration right before it
+ * (that clip and all later clips shift back); a clip straddling the insertion time is moved
+ * back whole instead of being split.
+ */
+export function insertAssetClip(
+  project: Project,
+  asset: Asset,
+  options: InsertAssetClipOptions = {},
+): { project: Project; clip: Clip; track: Track } | null {
+  const isAudio = asset.kind === 'audio';
+  let durationUs: number;
+  if (asset.kind === 'image') durationUs = IMAGE_DEFAULT_US;
+  else durationUs = asset.durationUs;
+  if (!Number.isFinite(durationUs) || durationUs <= 0) return null;
+
+  const draft = cloneProject(project);
+  let track: Track | undefined;
+  if (options.trackId) {
+    const candidate = findTrack(draft, options.trackId);
+    if (candidate) {
+      if (isAudio && candidate.kind !== 'audio') return null;
+      if (!isAudio && !(candidate.kind === 'video' || candidate.kind === 'overlay')) return null;
+      track = candidate;
+    }
+  }
+  if (!track) track = isAudio ? getOrCreateTrack(draft, 'audio') : getOrCreateTrack(draft, 'video');
+  const targetTrack = track;
+  let atUs = snapInsertionTime(targetTrack.clips, options.atUs ?? 0);
+  const hovered = options.beforeClipId
+    ? targetTrack.clips.find((c) => c.id === options.beforeClipId)
+    : undefined;
+  if (hovered) {
+    atUs = hovered.startUs;
+  } else {
+    // Dropping onto a clip inserts before it rather than splitting it.
+    const covering = targetTrack.clips.find((c) => c.startUs < atUs && c.startUs + c.durationUs > atUs);
+    if (covering) atUs = covering.startUs;
+  }
+
+  // Make room: every clip starting at or after the insertion point moves later.
+  for (const c of targetTrack.clips) {
+    if (c.startUs >= atUs - 1) c.startUs += durationUs;
+  }
+
+  const kind: Clip['kind'] = asset.kind === 'image' ? 'image' : isAudio ? 'audio' : 'video';
+  const clip = baseClip(asset, targetTrack.id, kind, durationUs);
+  if (kind === 'image' && targetTrack.kind === 'overlay') clip.props.scale = IMAGE_OVERLAY_DEFAULT_SCALE;
+  clip.startUs = atUs;
+  targetTrack.clips.push(clip);
+  targetTrack.clips.sort((a, b) => a.startUs - b.startUs);
+  draft.transitions = validateTransitions(draft);
+  return { project: touch(draft), clip, track: targetTrack };
 }
 
 export function createTextClip(
@@ -274,6 +378,46 @@ export function createTextClip(
   return { project: touch(next), clip, track };
 }
 
+export interface ImageOverlayClipOptions {
+  atUs?: number;
+  durationUs?: number;
+  scale?: number;
+}
+
+/**
+ * Overlays an image on top of the current frame as a picture-in-picture clip.
+ * Reuses an existing overlay track that is free for the whole span, otherwise
+ * creates a new overlay track so images added over an existing overlay clip do
+ * not get pushed away from the playhead.
+ */
+export function addImageOverlayClip(
+  project: Project,
+  asset: Asset,
+  options: ImageOverlayClipOptions = {},
+): { project: Project; clip: Clip; track: Track } | null {
+  if (asset.kind !== 'image') return null;
+  const durationUs = Math.max(MIN_CLIP_US, roundUs(options.durationUs ?? IMAGE_DEFAULT_US));
+  const atUs = Math.max(0, roundUs(options.atUs ?? 0));
+  const rawScale = options.scale ?? IMAGE_OVERLAY_DEFAULT_SCALE;
+  const scale = clamp(
+    Number.isFinite(rawScale) ? rawScale : IMAGE_OVERLAY_DEFAULT_SCALE,
+    IMAGE_OVERLAY_MIN_SCALE,
+    IMAGE_OVERLAY_MAX_SCALE,
+  );
+  const next = cloneProject(project);
+  let track = next.tracks
+    .filter((t) => t.kind === 'overlay')
+    .find((t) => findPlacementStart(t, atUs, durationUs) === atUs);
+  if (!track) track = addTrackToDraft(next, 'overlay');
+
+  const clip = baseClip(asset, track.id, 'image', durationUs);
+  clip.props = { ...DEFAULT_PROPS, scale };
+  clip.startUs = atUs;
+  track.clips.push(clip);
+  track.clips.sort((a, b) => a.startUs - b.startUs);
+  return { project: touch(next), clip, track };
+}
+
 /** Clamp new clip start inside the free gap between its neighbours. */
 export function moveClip(project: Project, clipId: string, desiredStartUs: number): Project {
   const next = cloneProject(project);
@@ -294,6 +438,175 @@ export function moveClip(project: Project, clipId: string, desiredStartUs: numbe
   clip.startUs = newStart;
   track.clips.sort((a, b) => a.startUs - b.startUs);
   return touch(next);
+}
+
+/** Whether a clip may live on a track of the given kind (used by cross-track dragging). */
+export function canMoveClipToTrack(clip: Clip, track: Pick<Track, 'kind'>): boolean {
+  if (clip.kind === 'audio') return track.kind === 'audio';
+  if (clip.kind === 'text') return track.kind === 'text';
+  return track.kind === 'video' || track.kind === 'overlay';
+}
+
+export type MoveClipToTrackMode = 'place' | 'insert' | 'auto';
+
+export interface MoveClipToTrackOptions {
+  /**
+   * `place`: next free slot at or after the desired time.
+   * `insert`: ripple insert at the desired time (splitting a covering clip).
+   * `auto`: free placement when the whole span fits in a gap, otherwise ripple insert.
+   * Omitted: ripple insert for picture clips on the main video track, otherwise `place`.
+   */
+  mode?: MoveClipToTrackMode;
+  /** Insert immediately before this clip on the target track, opening a gap by shifting it and later clips. */
+  beforeClipId?: string;
+}
+
+/**
+ * Insert the moved clip on the target track, shifting occupancy to make room.
+ * Dropping onto a clip inserts before it: that clip and later ones move back by the
+ * moved clip's duration instead of the target clip being split.
+ */
+function insertMovedClipAt(draft: Project, clipId: string, targetTrackId: string, rawAtUs: number): Project {
+  const target = findTrack(draft, targetTrackId);
+  if (!target) return draft;
+  let atUs = snapInsertionTime(target.clips, rawAtUs, clipId);
+  const covering = target.clips.find(
+    (c) => c.id !== clipId && c.startUs < atUs && c.startUs + c.durationUs > atUs,
+  );
+  if (covering) atUs = covering.startUs;
+  const moved = findClip(draft, clipId);
+  const targetTrack = findTrack(draft, targetTrackId);
+  if (!moved || !targetTrack) return draft;
+  moved.track.clips.splice(moved.index, 1);
+  for (const c of targetTrack.clips) {
+    if (c.id !== clipId && c.startUs >= atUs - 1) c.startUs += moved.clip.durationUs;
+  }
+  moved.clip.trackId = targetTrack.id;
+  moved.clip.startUs = atUs;
+  targetTrack.clips.push(moved.clip);
+  targetTrack.clips.sort((a, b) => a.startUs - b.startUs);
+  draft.transitions = validateTransitions(draft);
+  return draft;
+}
+
+/** Move the clip to an exact time on the target track without disturbing other clips. */
+function placeMovedClipExact(draft: Project, clipId: string, targetTrackId: string, atUs: number): Project {
+  const moved = findClip(draft, clipId);
+  const targetTrack = findTrack(draft, targetTrackId);
+  if (!moved || !targetTrack) return draft;
+  moved.track.clips.splice(moved.index, 1);
+  moved.clip.trackId = targetTrack.id;
+  moved.clip.startUs = Math.max(0, roundUs(atUs));
+  targetTrack.clips.push(moved.clip);
+  targetTrack.clips.sort((a, b) => a.startUs - b.startUs);
+  draft.transitions = validateTransitions(draft);
+  return draft;
+}
+
+/**
+ * Moves a clip onto another compatible track.
+ *
+ * By default a picture clip (video or image) moved onto the main video track uses insert
+ * editing: the clip lands at `desiredStartUs`, the existing clip there is split and its
+ * right half plus all later clips shift back by the moved clip's duration. Other cross-track
+ * moves (and explicit `mode: 'place'`) drop the clip into the next free slot at or after
+ * `desiredStartUs`.
+ *
+ * With `beforeClipId`, the clip is inserted immediately before that clip on the target
+ * track (that clip and all later ones shift back by the moved clip's duration), which is
+ * how hovering over a clip reserves a gap for the dragged clip.
+ * Transitions touching the moved clip are dropped because they only exist between
+ * adjacent clips on the same track.
+ */
+export function moveClipToTrack(
+  project: Project,
+  clipId: string,
+  targetTrackId: string,
+  desiredStartUs: number,
+  options: MoveClipToTrackOptions = {},
+): Project {
+  const next = cloneProject(project);
+  const found = findClip(next, clipId);
+  const target = findTrack(next, targetTrackId);
+  if (!found || !target) return project;
+  const { track: fromTrack, clip } = found;
+  if (!canMoveClipToTrack(clip, target)) return project;
+  const sameTrack = fromTrack.id === target.id;
+  const mode = options.mode;
+
+  const beforeClip = options.beforeClipId
+    ? target.clips.find((c) => c.id === options.beforeClipId && c.id !== clipId)
+    : undefined;
+  if (beforeClip) {
+    let draft = cloneProject(project);
+    const moved = findClip(draft, clipId);
+    if (!moved) return project;
+    const beforeStartUs = findClip(draft, beforeClip.id)?.clip.startUs;
+    if (beforeStartUs === undefined) return project;
+    moved.track.clips.splice(moved.index, 1);
+    const targetTrack = findTrack(draft, targetTrackId);
+    if (!targetTrack) return project;
+    for (const c of targetTrack.clips) {
+      if (c.startUs >= beforeStartUs - 1) c.startUs += moved.clip.durationUs;
+    }
+    moved.clip.trackId = targetTrack.id;
+    moved.clip.startUs = beforeStartUs;
+    targetTrack.clips.push(moved.clip);
+    targetTrack.clips.sort((a, b) => a.startUs - b.startUs);
+    draft.transitions = validateTransitions(draft);
+    draft = touch(draft);
+    return draft;
+  }
+
+  const defaultInsert = isVisualKind(clip.kind) && target.kind === 'video';
+  if (mode === 'auto') {
+    if (sameTrack) {
+      const others = target.clips.filter((c) => c.id !== clipId);
+      const atUs = snapInsertionTime(others, desiredStartUs, clipId);
+      const overlaps = others.some(
+        (c) => c.startUs < atUs + clip.durationUs && c.startUs + c.durationUs > atUs,
+      );
+      const draft = overlaps
+        ? insertMovedClipAt(next, clipId, targetTrackId, atUs)
+        : placeMovedClipExact(next, clipId, targetTrackId, Math.max(0, roundUs(desiredStartUs)));
+      return touch(draft);
+    }
+    const raw = Math.max(0, roundUs(desiredStartUs));
+    const overlaps = target.clips.some(
+      (c) => c.id !== clipId && c.startUs < raw + clip.durationUs && c.startUs + c.durationUs > raw,
+    );
+    if (overlaps) {
+      const draft = insertMovedClipAt(next, clipId, targetTrackId, raw);
+      return touch(draft);
+    }
+    const moved = findClip(next, clipId);
+    if (!moved) return project;
+    moved.track.clips.splice(moved.index, 1);
+    moved.clip.trackId = targetTrackId;
+    moved.clip.startUs = raw;
+    target.clips.push(moved.clip);
+    target.clips.sort((a, b) => a.startUs - b.startUs);
+    next.transitions = validateTransitions(next);
+    return touch(next);
+  }
+
+  const insert = mode ? mode === 'insert' : defaultInsert;
+  if (sameTrack && mode !== 'insert') return project;
+
+  if (!insert) {
+    const startUs = findPlacementStart(target, Math.max(0, desiredStartUs), clip.durationUs);
+    fromTrack.clips.splice(found.index, 1);
+    clip.trackId = target.id;
+    clip.startUs = startUs;
+    target.clips.push(clip);
+    target.clips.sort((a, b) => a.startUs - b.startUs);
+    next.transitions = validateTransitions(next);
+    return touch(next);
+  }
+
+  const atUs = snapInsertionTime(target.clips, desiredStartUs, clipId);
+  const draft = insertMovedClipAt(next, clipId, targetTrackId, atUs);
+  return touch(draft);
 }
 
 /** Absolute placement used by drag & drop and non-gesture edits. */

@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import {
   useEffect,
   useMemo,
@@ -28,10 +29,10 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import clsx from 'clsx';
-import type { Asset, Clip, Track, Transition } from '../core/types';
+import type { Asset, Clip, Project, Track, Transition } from '../core/types';
 import { TRANSITION_LABELS } from '../core/types';
 import { US, clamp } from '../core/time';
-import { getProjectDuration, reorderTargetIndex } from '../core/project';
+import { canMoveClipToTrack, getProjectDuration, reorderTargetIndex } from '../core/project';
 import { previewEngine } from '../engine/preview';
 import { useClock } from '../engine/clock';
 import { useExportStore } from '../engine/exporter';
@@ -49,10 +50,10 @@ const RULER_GAP = 4;
 const BOTTOM_PAD = 8;
 
 /** Subscribes only to the clock so 60fps playhead movement never re-renders the whole timeline. */
-function TimelinePlayhead({ pxPerSec }: { pxPerSec: number }) {
+function TimelinePlayhead({ pxPerSec, disabled }: { pxPerSec: number; disabled?: boolean }) {
   const left = useClock((s) => HEAD_W + (s.timeUs / US) * pxPerSec);
   return (
-    <div className="tl-playhead" style={{ transform: `translateX(${left}px)` }}>
+    <div className={clsx('tl-playhead', disabled && 'disabled')} style={{ transform: `translateX(${left}px)` }}>
       <div className="tl-playhead-line" />
       <div className="tl-playhead-knob" />
     </div>
@@ -60,9 +61,14 @@ function TimelinePlayhead({ pxPerSec }: { pxPerSec: number }) {
 }
 
 /** Playhead marker inside the sticky ruler (drawn above the vertical playhead line). */
-function RulerPlayhead({ pxPerSec }: { pxPerSec: number }) {
+function RulerPlayhead({ pxPerSec, disabled }: { pxPerSec: number; disabled?: boolean }) {
   const left = useClock((s) => (s.timeUs / US) * pxPerSec);
-  return <div className="tl-ruler-playhead" style={{ transform: `translateX(${left}px)` }} />;
+  return (
+    <div
+      className={clsx('tl-ruler-playhead', disabled && 'disabled')}
+      style={{ transform: `translateX(${left}px)` }}
+    />
+  );
 }
 
 function Waveform({
@@ -121,6 +127,18 @@ function tickLabel(sec: number, withDecimal: boolean): string {
   return `${base}.${tenths}`;
 }
 
+function clipTimecode(durationUs: number, fps: number): string {
+  const rate = fps > 0 ? Math.round(fps) : 30;
+  const totalFrames = Math.max(0, Math.round((durationUs / US) * rate));
+  const ff = totalFrames % rate;
+  const totalSec = Math.floor(totalFrames / rate);
+  const ss = totalSec % 60;
+  const mm = Math.floor(totalSec / 60) % 60;
+  const hh = Math.floor(totalSec / 3600);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(hh)}:${pad(mm)}:${pad(ss)}:${pad(ff)}`;
+}
+
 interface RulerTick {
   x: number;
   major: boolean;
@@ -160,18 +178,23 @@ interface DragView {
   phase: 'drag' | 'settle';
   /** Timeline position the pointer is holding the clip at. */
   ghostStartUs: number;
+  /** Viewport position of the floating ghost (fixed overlay, can leave the timeline entirely). */
+  leftPx?: number;
+  topPx?: number;
 }
 
 export function Timeline() {
   const project = useEditorStore((s) => s.project);
   const assets = useEditorStore((s) => s.assets);
   const selectedClipId = useEditorStore((s) => s.selectedClipId);
+  const selectedClipIds = useEditorStore((s) => s.selectedClipIds);
   const selectedTransitionId = useEditorStore((s) => s.selectedTransitionId);
   const pxPerSec = useEditorStore((s) => s.zoom);
   const snapEnabled = useEditorStore((s) => s.snapEnabled);
   const [scrollRef, size] = useElementSize<HTMLDivElement>();
   const [dropTrackId, setDropTrackId] = useState<string | null>(null);
   const [dragView, setDragView] = useState<DragView | null>(null);
+  const [marquee, setMarquee] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   const settleTimerRef = useRef<number | null>(null);
   const [clipMenu, setClipMenu] = useState<{ clipId: string; x: number; y: number } | null>(null);
 
@@ -193,6 +216,12 @@ export function Timeline() {
   const contentHeight = RULER_H + RULER_GAP + tracks.length * (ROW_H + ROW_GAP) + BOTTOM_PAD;
   const ticks = useMemo(() => buildRulerTicks(contentWidth, pxPerSec), [contentWidth, pxPerSec]);
   const clipCount = tracks.reduce((n, t) => n + t.clips.length, 0);
+  const timelineEmpty = getProjectDuration(project) <= 0;
+
+  // An empty timeline always parks the playhead at the start and keeps it disabled.
+  useEffect(() => {
+    if (timelineEmpty && useClock.getState().timeUs !== 0) previewEngine.seekTo(0);
+  }, [timelineEmpty]);
 
   // ---- Zoom anchoring: keep the playhead (or the wheel cursor) at the same viewport position ----
   const prevZoomRef = useRef(pxPerSec);
@@ -262,10 +291,12 @@ export function Timeline() {
   }, [pxPerSec, scrollRef]);
 
   // ---- Snapping ---------------------------------------------------------
-  const collectSnapTargets = (excludeClipId?: string): number[] => {
-    const state = useEditorStore.getState();
+  const collectSnapTargets = (
+    excludeClipId?: string,
+    project: Project = useEditorStore.getState().project,
+  ): number[] => {
     const targets: number[] = [0, useClock.getState().timeUs];
-    for (const track of state.project.tracks) {
+    for (const track of project.tracks) {
       for (const clip of track.clips) {
         if (clip.id === excludeClipId) continue;
         targets.push(clip.startUs, clip.startUs + clip.durationUs);
@@ -292,6 +323,10 @@ export function Timeline() {
     const apply = (x: number) => {
       const state = useEditorStore.getState();
       const max = Math.max(0, getProjectDuration(state.project));
+      if (max <= 0) {
+        previewEngine.seekTo(0);
+        return;
+      }
       previewEngine.seekTo(clamp(((x - originLeft) / pxPerSec) * US, 0, max));
     };
     if (useClock.getState().playing) previewEngine.pause();
@@ -310,17 +345,96 @@ export function Timeline() {
 
   const onRulerPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
+    if (getProjectDuration(useEditorStore.getState().project) <= 0) return;
     e.preventDefault();
     const rect = e.currentTarget.getBoundingClientRect();
     beginScrub(e.clientX, rect.left);
   };
 
+  /** Drag-selection marquee over clips; a plain click (no drag) seeks when `scrubOnClick`. */
+  const beginMarqueeSession = (
+    startX: number,
+    startY: number,
+    originLeft: number,
+    scrubOnClick: boolean,
+  ) => {
+    const marqueeRect = (x: number, y: number) => ({
+      left: Math.min(startX, x),
+      top: Math.min(startY, y),
+      width: Math.abs(x - startX),
+      height: Math.abs(y - startY),
+    });
+    const selectInRect = (rect: { left: number; top: number; width: number; height: number }): string[] => {
+      const right = rect.left + rect.width;
+      const bottom = rect.top + rect.height;
+      const ids: string[] = [];
+      document.querySelectorAll<HTMLElement>('.tl-lane .tl-clip').forEach((el) => {
+        const r = el.getBoundingClientRect();
+        if (r.right < rect.left || r.left > right || r.bottom < rect.top || r.top > bottom) return;
+        const id = el.dataset.clipId;
+        if (id) ids.push(id);
+      });
+      return ids;
+    };
+    let marqueeStarted = false;
+    const move = (ev: PointerEvent) => {
+      if (!marqueeStarted) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 4) return;
+        marqueeStarted = true;
+      }
+      const rect = marqueeRect(ev.clientX, ev.clientY);
+      setMarquee(rect);
+      useEditorStore.getState().selectClips(selectInRect(rect));
+    };
+    const cleanup = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', cancel);
+    };
+    const up = (ev: PointerEvent) => {
+      cleanup();
+      if (marqueeStarted) {
+        useEditorStore.getState().selectClips(selectInRect(marqueeRect(ev.clientX, ev.clientY)));
+        setMarquee(null);
+        return;
+      }
+      // Simple click: clear selection and seek without attaching a lingering scrub listener.
+      useEditorStore.getState().clearSelection();
+      if (scrubOnClick) {
+        const state = useEditorStore.getState();
+        const max = Math.max(0, getProjectDuration(state.project));
+        if (max <= 0) previewEngine.seekTo(0);
+        else previewEngine.seekTo(clamp(((ev.clientX - originLeft) / pxPerSec) * US, 0, max));
+      }
+    };
+    const cancel = () => {
+      cleanup();
+      setMarquee(null);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', cancel);
+  };
+
   const onLanePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     if (e.target !== e.currentTarget) return;
-    useEditorStore.getState().clearSelection();
-    const rect = e.currentTarget.getBoundingClientRect();
-    beginScrub(e.clientX, rect.left);
+    if (getProjectDuration(useEditorStore.getState().project) <= 0) return;
+    beginMarqueeSession(e.clientX, e.clientY, e.currentTarget.getBoundingClientRect().left, true);
+  };
+
+  const onContentPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    if (getProjectDuration(useEditorStore.getState().project) <= 0) return;
+    const target = e.target as HTMLElement;
+    if (
+      target.closest(
+        '.tl-clip, .tl-ruler, .tl-head, .tl-corner, .tl-lane, button, .tl-playhead, .tl-marquee, .tl-transition',
+      )
+    ) {
+      return;
+    }
+    beginMarqueeSession(e.clientX, e.clientY, 0, false);
   };
 
   // ---- Clip dragging & trimming -----------------------------------------
@@ -328,41 +442,169 @@ export function Timeline() {
     if (e.button !== 0) return;
     if ((e.target as HTMLElement).closest('.clip-handle')) return;
     e.stopPropagation();
-    // A new press interrupts any settle animation left over from the previous drag.
-    if (settleTimerRef.current !== null) {
-      window.clearTimeout(settleTimerRef.current);
-      settleTimerRef.current = null;
-    }
-    setDragView((v) => (v && v.phase === 'settle' ? null : v));
+    setDragView(null);
     const store = useEditorStore.getState();
     store.selectClip(clip.id);
     const laneEl = (e.currentTarget as HTMLElement).closest('.tl-lane') as HTMLElement | null;
     if (!laneEl) return;
-    const laneRect = laneEl.getBoundingClientRect();
+    const clipRect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const grabOffsetX = e.clientX - clipRect.left;
+    const grabOffsetY = e.clientY - clipRect.top;
     const startScrollLeft = scrollRef.current?.scrollLeft ?? 0;
     const startClientX = e.clientX;
     const startClientY = e.clientY;
     const startUs0 = clip.startUs;
     const durUs = clip.durationUs;
+    const baseProject = store.project;
+    const findClipTrack = (project: Project, clipId: string) =>
+      project.tracks.find((t) => t.clips.some((c) => c.id === clipId));
+    const snapshotLayout = (project: Project, tid: string) => {
+      const track = project.tracks.find((t) => t.id === tid);
+      const layout = track
+        ? [...track.clips]
+            .sort((a, b) => a.startUs - b.startUs)
+            .map((c) => ({ id: c.id, startUs: c.startUs, durationUs: c.durationUs }))
+        : [];
+      return { layout, index: Math.max(0, layout.findIndex((c) => c.id === clip.id)) };
+    };
     // Snapshot the track layout once so reorder decisions stay stable while clips swap.
-    const dragTrack = store.project.tracks.find((t) => t.clips.some((c) => c.id === clip.id));
-    const layout = dragTrack
-      ? [...dragTrack.clips]
-          .sort((a, b) => a.startUs - b.startUs)
-          .map((c) => ({ id: c.id, startUs: c.startUs, durationUs: c.durationUs }))
-      : [];
-    const originalIndex = Math.max(0, layout.findIndex((c) => c.id === clip.id));
+    const dragTrack = findClipTrack(baseProject, clip.id);
+    if (!dragTrack) return;
+    const initialTrackId = dragTrack.id;
+    let trackId = initialTrackId;
+    const initial = snapshotLayout(baseProject, trackId);
+    let layout = initial.layout;
+    let originalIndex = initial.index;
     let reorderIndex = originalIndex;
+    // Once the clip leaves its original lane (other lane or off-track), the project is
+    // recomputed from the gesture's base project on every move so previews stay deterministic
+    // and hovering away never leaves splits or gaps behind.
+    let previewFromBase = false;
     let dragging = false;
     let latestClientX = e.clientX;
+    let latestClientY = e.clientY;
     let ghostStartUs = startUs0;
     let rafId = 0;
 
-    /** Drive the floating clip from the pointer; swaps trigger when it reaches a neighbour. */
-    const updateDrag = (clientX: number) => {
+    const pointerTimeUs = (clientX: number): number => {
       const scrolled = (scrollRef.current?.scrollLeft ?? startScrollLeft) - startScrollLeft;
       const dxUs = ((clientX - startClientX + scrolled) / pxPerSec) * US;
-      const rawGhost = Math.max(0, startUs0 + dxUs);
+      return Math.max(0, startUs0 + dxUs);
+    };
+
+    const snapGhost = (rawUs: number, project: Project): number => {
+      const state = useEditorStore.getState();
+      if (!state.snapEnabled) return rawUs;
+      const targets = collectSnapTargets(clip.id, project);
+      const threshold = (8 / pxPerSec) * US;
+      let best = rawUs;
+      let bestDist = threshold;
+      for (const target of targets) {
+        const dStart = Math.abs(rawUs - target);
+        if (dStart < bestDist) {
+          bestDist = dStart;
+          best = target;
+        }
+        const dEnd = Math.abs(rawUs + durUs - target);
+        if (dEnd < bestDist) {
+          bestDist = dEnd;
+          best = target - durUs;
+        }
+      }
+      return Math.max(0, best);
+    };
+
+    /** Finds the lane under the pointer, tolerating the small gap between track rows. */
+    const findLaneAt = (clientX: number, clientY: number): HTMLElement | null => {
+      const hit = document.elementFromPoint(clientX, clientY);
+      const direct = (hit as HTMLElement | null)?.closest?.('.tl-lane') as HTMLElement | null;
+      if (direct) return direct;
+      const lanes = scrollRef.current?.querySelectorAll<HTMLElement>('.tl-lane') ?? [];
+      let best: HTMLElement | null = null;
+      let bestDist = ROW_GAP + 8;
+      for (const lane of lanes) {
+        const rect = lane.getBoundingClientRect();
+        if (clientX < rect.left || clientX > rect.right) continue;
+        const dist = clientY < rect.top ? rect.top - clientY : clientY > rect.bottom ? clientY - rect.bottom : 0;
+        if (dist <= bestDist) {
+          bestDist = dist;
+          best = lane;
+        }
+      }
+      return best;
+    };
+
+    /** Clip under the pointer on the given lane (the floating ghost ignores pointer events). */
+    const hoveredClipAt = (clientX: number, clientY: number, lane: HTMLElement): string | null => {
+      const hit = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
+      const clipEl = hit?.closest?.('.tl-clip') as HTMLElement | null;
+      if (!clipEl || clipEl.closest('.tl-lane') !== lane) return null;
+      const hoveredId = clipEl.dataset.clipId;
+      return hoveredId && hoveredId !== clip.id ? hoveredId : null;
+    };
+
+    /** Drive the floating clip from the pointer; swaps trigger when it reaches a neighbour. */
+    const updateDrag = (clientX: number, clientY: number) => {
+      const lane = findLaneAt(clientX, clientY);
+      const laneTrackId = lane?.dataset.trackId;
+      let hoveredClipId: string | null = null;
+      const baseClip = findClipTrack(baseProject, clip.id);
+      if (lane && laneTrackId) {
+        const laneTrack = baseProject.tracks.find((t) => t.id === laneTrackId);
+        const movingClip = baseClip?.clips.find((c) => c.id === clip.id);
+        if (laneTrack && movingClip && canMoveClipToTrack(movingClip, laneTrack)) {
+          if (laneTrackId !== trackId) {
+            trackId = laneTrackId;
+            if (trackId !== initialTrackId) previewFromBase = true;
+          }
+          hoveredClipId = hoveredClipAt(clientX, clientY, lane);
+          // Dragging a later clip onto an earlier clip on the same track previews as an
+          // insert-before gap (the hovered clip and later clips shift back), while earlier
+          // clips dragged forward keep the familiar swap reorder.
+          if (hoveredClipId && laneTrackId === initialTrackId) {
+            const baseTrack = baseProject.tracks.find((t) => t.id === initialTrackId);
+            const hoveredClip = baseTrack?.clips.find((c) => c.id === hoveredClipId);
+            const movingClip = baseClip?.clips.find((c) => c.id === clip.id);
+            if (hoveredClip && movingClip && movingClip.startUs > hoveredClip.startUs) previewFromBase = true;
+          }
+        } else {
+          // Incompatible lane: fall back to the current track at the pointer's time.
+          previewFromBase = true;
+        }
+      } else {
+        // Off the track area: the clip floats freely and returns to the current track on release.
+        previewFromBase = true;
+      }
+
+      const rawGhost = pointerTimeUs(clientX);
+      if (previewFromBase) {
+        ghostStartUs = Math.round(snapGhost(rawGhost, baseProject));
+        // Hovering a clip opens a gap right before it for the dragged clip.
+        const hoveredBase = hoveredClipId
+          ? baseProject.tracks.flatMap((t) => t.clips).find((c) => c.id === hoveredClipId)
+          : undefined;
+        const movingBase = baseClip?.clips.find((c) => c.id === clip.id);
+        const allowBeforeHovered =
+          Boolean(hoveredClipId) &&
+          (trackId !== initialTrackId ||
+            Boolean(hoveredBase && movingBase && movingBase.startUs > hoveredBase.startUs));
+        const beforeClipId = allowBeforeHovered ? hoveredClipId ?? undefined : undefined;
+        useEditorStore.getState().previewClipMoveLive(
+          clip.id,
+          trackId,
+          ghostStartUs,
+          beforeClipId ? { beforeClipId } : { mode: 'auto' },
+        );
+        setDragView({
+          clipId: clip.id,
+          phase: 'drag',
+          ghostStartUs,
+          leftPx: clientX - grabOffsetX,
+          topPx: clientY - grabOffsetY,
+        });
+        return;
+      }
+
       const targetIndex = layout.length ? reorderTargetIndex(layout, clip.id, rawGhost) : originalIndex;
       if (targetIndex >= 0 && targetIndex !== reorderIndex) {
         useEditorStore.getState().reorderClipLive(clip.id, targetIndex);
@@ -371,29 +613,16 @@ export function Timeline() {
       let shownGhost = rawGhost;
       if (reorderIndex === originalIndex) {
         // Inside its own gap the clip still snaps to edges / the playhead.
-        const state = useEditorStore.getState();
-        if (state.snapEnabled) {
-          const targets = collectSnapTargets(clip.id);
-          const threshold = (8 / pxPerSec) * US;
-          let best = rawGhost;
-          let bestDist = threshold;
-          for (const target of targets) {
-            const dStart = Math.abs(rawGhost - target);
-            if (dStart < bestDist) {
-              bestDist = dStart;
-              best = target;
-            }
-            const dEnd = Math.abs(rawGhost + durUs - target);
-            if (dEnd < bestDist) {
-              bestDist = dEnd;
-              best = target - durUs;
-            }
-          }
-          shownGhost = Math.max(0, best);
-        }
+        shownGhost = snapGhost(rawGhost, useEditorStore.getState().project);
       }
       ghostStartUs = Math.round(shownGhost);
-      setDragView({ clipId: clip.id, phase: 'drag', ghostStartUs });
+      setDragView({
+        clipId: clip.id,
+        phase: 'drag',
+        ghostStartUs,
+        leftPx: clientX - grabOffsetX,
+        topPx: clientY - grabOffsetY,
+      });
     };
 
     /** Gently scroll the timeline when the pointer is held near a viewport edge. */
@@ -410,47 +639,36 @@ export function Timeline() {
         if (speed !== 0) {
           const before = el.scrollLeft;
           el.scrollLeft = Math.max(0, before + speed);
-          if (el.scrollLeft !== before) updateDrag(latestClientX);
+          if (el.scrollLeft !== before) updateDrag(latestClientX, latestClientY);
         }
       }
       rafId = requestAnimationFrame(tickAutoScroll);
     };
 
-    /** Animate the released clip from the pointer position into its committed slot. */
-    const settleIntoSlot = () => {
-      const track = useEditorStore.getState().project.tracks.find((t) => t.clips.some((c) => c.id === clip.id));
-      const committedUs = track?.clips.find((c) => c.id === clip.id)?.startUs;
-      if (committedUs === undefined || Math.abs(committedUs - ghostStartUs) < 1000) {
-        setDragView(null);
-        return;
-      }
-      setDragView({ clipId: clip.id, phase: 'settle', ghostStartUs });
-      settleTimerRef.current = window.setTimeout(() => {
-        settleTimerRef.current = null;
-        setDragView((v) => (v && v.clipId === clip.id && v.phase === 'settle' ? null : v));
-      }, 190);
-    };
-
     const move = (ev: PointerEvent) => {
       latestClientX = ev.clientX;
+      latestClientY = ev.clientY;
       const dx = ev.clientX - startClientX;
       const dy = ev.clientY - startClientY;
       if (!dragging) {
-        if (Math.abs(dx) < 4 || Math.abs(dx) < Math.abs(dy)) return;
+        if (Math.hypot(dx, dy) < 4) return;
         dragging = true;
         store.beginGesture();
         rafId = requestAnimationFrame(tickAutoScroll);
       }
-      updateDrag(ev.clientX);
+      updateDrag(ev.clientX, ev.clientY);
     };
 
     const finishDrag = () => {
       const state = useEditorStore.getState();
-      // Staying in the original slot commits the free position inside its gap;
-      // swapped slots are already stored in the project.
-      if (reorderIndex === originalIndex) state.moveClipLive(clip.id, ghostStartUs);
+      // Cross-track/off-track previews are already committed from the base project;
+      // same-track drags commit their free position inside the original gap (swapped
+      // slots are already stored in the project).
+      if (!previewFromBase && reorderIndex === originalIndex) {
+        state.moveClipLive(clip.id, ghostStartUs);
+      }
       state.endGesture();
-      settleIntoSlot();
+      setDragView(null);
     };
 
     const cleanup = () => {
@@ -462,15 +680,11 @@ export function Timeline() {
         rafId = 0;
       }
     };
-    const up = (ev: PointerEvent) => {
+    const up = () => {
       cleanup();
-      if (dragging) {
-        finishDrag();
-        return;
-      }
-      // Simple click: select and move the playhead to the clicked position inside the clip.
-      const time = clamp(((ev.clientX - laneRect.left) / pxPerSec) * US, clip.startUs, clip.startUs + clip.durationUs - 1);
-      previewEngine.seekTo(time);
+      // A simple click only selects the clip (done on pointerdown); the playhead
+      // moves only when clicking the ruler or empty lane area outside clips.
+      if (dragging) finishDrag();
     };
     const cancel = () => {
       cleanup();
@@ -551,11 +765,42 @@ export function Timeline() {
     const assetId = e.dataTransfer.getData(ASSET_MIME);
     if (!assetId) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    let timeUs = Math.max(0, ((e.clientX - rect.left) / pxPerSec) * US);
-    if (useEditorStore.getState().snapEnabled) {
+    // Hovering a clip on this track reserves a gap of the dragged clip's duration before it
+    // (the hovered clip and later clips move back) instead of splitting it.
+    const hit = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
+    const hitClipEl = hit?.closest?.('.tl-clip') as HTMLElement | null;
+    const hitLaneEl = hitClipEl?.closest?.('.tl-lane') as HTMLElement | null;
+    const beforeClipId =
+      hitClipEl && hitLaneEl?.dataset.trackId === track.id ? hitClipEl.dataset.clipId : undefined;
+    // Main video is a magnetic track: an empty track starts at 0, and a drop in free space
+    // snaps to the nearest clip boundary so appending never leaves a gap before the new clip.
+    const mainVideo = track.kind === 'video';
+    let timeUs = mainVideo && track.clips.length === 0 ? 0 : Math.max(0, ((e.clientX - rect.left) / pxPerSec) * US);
+    if (!beforeClipId && !(mainVideo && track.clips.length === 0) && useEditorStore.getState().snapEnabled) {
       timeUs = Math.max(0, snapRaw(timeUs, collectSnapTargets(), (8 / pxPerSec) * US));
     }
-    useEditorStore.getState().addAssetToTimeline(assetId, { atUs: Math.round(timeUs), trackId: track.id });
+    if (!beforeClipId && mainVideo && track.clips.length > 0) {
+      const insideClip = track.clips.some((c) => timeUs > c.startUs && timeUs < c.startUs + c.durationUs);
+      if (!insideClip) {
+        let best = 0;
+        let bestDist = Math.abs(timeUs);
+        for (const c of track.clips) {
+          for (const edge of [c.startUs, c.startUs + c.durationUs]) {
+            const dist = Math.abs(timeUs - edge);
+            if (dist < bestDist) {
+              bestDist = dist;
+              best = edge;
+            }
+          }
+        }
+        timeUs = best;
+      }
+    }
+    useEditorStore.getState().insertAssetToTimeline(assetId, {
+      atUs: Math.round(timeUs),
+      trackId: track.id,
+      beforeClipId,
+    });
   };
 
   // ---- Toolbar actions ---------------------------------------------------
@@ -567,7 +812,15 @@ export function Timeline() {
     if (scrollRef.current) scrollRef.current.scrollLeft = 0;
   };
 
+  const dragGhostClip =
+    dragView?.phase === 'drag'
+      ? project.tracks.flatMap((track) => track.clips).find((clip) => clip.id === dragView.clipId)
+      : undefined;
+  const dragGhostAsset = dragGhostClip?.assetId ? assetById.get(dragGhostClip.assetId) : undefined;
+  const dragGhostWidth = dragGhostClip ? Math.max(8, (dragGhostClip.durationUs / US) * pxPerSec) : 0;
+
   return (
+    <>
     <section className="timeline-panel">
       <div className="tl-toolbar">
         <div className="tl-tools">
@@ -596,7 +849,7 @@ export function Timeline() {
           </button>
           <button
             className="tool-btn"
-            disabled={!selectedClipId && !selectedTransitionId}
+            disabled={selectedClipIds.length === 0 && !selectedClipId && !selectedTransitionId}
             onClick={() => useEditorStore.getState().deleteSelected(false)}
             title="删除所选内容 (Delete)"
           >
@@ -658,15 +911,19 @@ export function Timeline() {
       </div>
 
       <div className="tl-scroll" ref={scrollRef}>
-        <div className="tl-content" style={{ width: HEAD_W + contentWidth, height: contentHeight }}>
+        <div
+          className="tl-content"
+          style={{ width: HEAD_W + contentWidth, height: contentHeight }}
+          onPointerDown={onContentPointerDown}
+        >
           <div className="tl-ruler-row" style={{ height: RULER_H, marginBottom: RULER_GAP }}>
             <div className="tl-corner" style={{ width: HEAD_W, height: RULER_H }}>
               <span className="corner-label">轨道</span>
               <div className="corner-actions">
                 <button
                   className="corner-btn"
-                  title="添加叠加轨道（可把素材拖到该轨道制作画中画）"
-                  onClick={() => useEditorStore.getState().ensureOverlayTrack()}
+                  title="新建叠加轨道（可把图片从素材库拖到该轨道或预览画面）"
+                  onClick={() => useEditorStore.getState().addOverlayTrack()}
                 >
                   <Layers size={14} />
                 </button>
@@ -675,7 +932,11 @@ export function Timeline() {
                 </button>
               </div>
             </div>
-            <div className="tl-ruler" style={{ width: contentWidth, height: RULER_H }} onPointerDown={onRulerPointerDown}>
+            <div
+              className={clsx('tl-ruler', timelineEmpty && 'disabled')}
+              style={{ width: contentWidth, height: RULER_H }}
+              onPointerDown={onRulerPointerDown}
+            >
               {ticks.map((tick, i) =>
                 tick.major ? (
                   <div className="tick major" key={i} style={{ left: tick.x }}>
@@ -685,7 +946,7 @@ export function Timeline() {
                   <div className="tick minor" key={i} style={{ left: tick.x }} />
                 ),
               )}
-              <RulerPlayhead pxPerSec={pxPerSec} />
+              <RulerPlayhead pxPerSec={pxPerSec} disabled={timelineEmpty} />
             </div>
           </div>
 
@@ -737,6 +998,15 @@ export function Timeline() {
                         {track.muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
                       </button>
                     )}
+                    {track.kind === 'overlay' && (
+                      <button
+                        className="head-btn danger"
+                        title="删除叠加轨道"
+                        onClick={() => useEditorStore.getState().deleteTrack(track.id)}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -744,6 +1014,7 @@ export function Timeline() {
                   className={clsx(
                     'tl-lane',
                     `lane-${track.kind}`,
+                    timelineEmpty && 'disabled',
                     dropTrackId === track.id && 'drop-target',
                     (laneHidden || laneMuted) && 'flag-off',
                     dragView && 'drag-active',
@@ -760,9 +1031,10 @@ export function Timeline() {
                     const activeDrag = dragView && dragView.clipId === clip.id ? dragView : null;
                     const dragging = activeDrag?.phase === 'drag';
                     const settling = activeDrag?.phase === 'settle';
-                    const left = dragging ? (activeDrag.ghostStartUs / US) * pxPerSec : (clip.startUs / US) * pxPerSec;
+                    if (dragging) return null;
+                    const left = (clip.startUs / US) * pxPerSec;
                     const width = Math.max(8, (clip.durationUs / US) * pxPerSec);
-                    const selected = selectedClipId === clip.id;
+                    const selected = selectedClipId === clip.id || selectedClipIds.includes(clip.id);
                     const hasThumb = Boolean(asset?.thumbnail) && (clip.kind === 'video' || clip.kind === 'image');
                     const keyCount = (Object.values(clip.keyframes) as Array<Array<unknown> | undefined>).reduce(
                       (n, list) => n + (list?.length ?? 0),
@@ -770,6 +1042,7 @@ export function Timeline() {
                     );
                     const label = clipLabel(clip, asset);
                     const assetDuration = asset && asset.durationUs > 0 ? asset.durationUs : 0;
+                    const timecode = clipTimecode(clip.durationUs, project.fps);
                     return (
                       <div
                         key={clip.id}
@@ -786,7 +1059,9 @@ export function Timeline() {
                         onPointerDown={(e) => onClipPointerDown(e, clip)}
                         onContextMenu={(e) => openClipMenu(e, clip)}
                       >
-                        {hasThumb && <div className="clip-thumb" style={{ backgroundImage: `url(${asset!.thumbnail})` }} />}
+                        {hasThumb && (
+                          <div className="clip-thumb" style={{ backgroundImage: `url(${asset!.thumbnail})` }} />
+                        )}
                         {clip.kind === 'audio' && (
                           <Waveform
                             waveform={asset?.waveform}
@@ -795,11 +1070,9 @@ export function Timeline() {
                             totalUs={assetDuration}
                           />
                         )}
-                        <div className="clip-content">
-                          <span className="clip-icon">
-                            <ClipKindIcon kind={clip.kind} />
-                          </span>
-                          {width > 46 && <span className="clip-name">{label}</span>}
+                        <div className="clip-topbar">
+                          <span className="clip-title">{label}</span>
+                          <span className="clip-duration">{timecode}</span>
                         </div>
                         {clip.speed !== 1 && width > 84 && <span className="clip-flag speed">{clip.speed}×</span>}
                         {keyCount > 0 && width > 64 && <span className="clip-flag kf">◆ {keyCount}</span>}
@@ -867,7 +1140,7 @@ export function Timeline() {
             );
           })}
 
-          <TimelinePlayhead pxPerSec={pxPerSec} />
+          <TimelinePlayhead pxPerSec={pxPerSec} disabled={timelineEmpty} />
         </div>
 
         {clipCount === 0 && (
@@ -887,5 +1160,32 @@ export function Timeline() {
         />
       )}
     </section>
+    {dragView?.phase === 'drag' &&
+      dragGhostClip &&
+      createPortal(
+        <div
+          className={clsx('tl-clip', 'tl-drag-ghost', 'dragging', `kind-${dragGhostClip.kind}`)}
+          data-clip-id={dragGhostClip.id}
+          style={{ left: dragView.leftPx ?? 0, top: dragView.topPx ?? 0, width: dragGhostWidth, height: ROW_H }}
+        >
+          {dragGhostAsset?.thumbnail && (dragGhostClip.kind === 'video' || dragGhostClip.kind === 'image') && (
+            <div className="clip-thumb" style={{ backgroundImage: `url(${dragGhostAsset.thumbnail})` }} />
+          )}
+          <div className="clip-topbar">
+            <span className="clip-title">{clipLabel(dragGhostClip, dragGhostAsset)}</span>
+            <span className="clip-duration">{clipTimecode(dragGhostClip.durationUs, project.fps)}</span>
+          </div>
+        </div>,
+        document.body,
+      )}
+      {marquee &&
+        createPortal(
+          <div
+            className="tl-marquee"
+            style={{ left: marquee.left, top: marquee.top, width: marquee.width, height: marquee.height }}
+          />,
+          document.body,
+        )}
+    </>
   );
 }
