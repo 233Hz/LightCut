@@ -37,7 +37,7 @@ import { previewEngine } from '../engine/preview';
 import { useClock } from '../engine/clock';
 import { useExportStore } from '../engine/exporter';
 import { useEditorStore } from '../store/editor';
-import { ASSET_MIME } from './dnd';
+import { ASSET_GRAB_MIME, ASSET_MIME } from './dnd';
 import { ClipContextMenu } from './ClipContextMenu';
 import { useElementSize } from './hooks';
 import { isZoomGesture, zoomFactorFromWheel } from './zoom';
@@ -775,7 +775,10 @@ export function Timeline() {
     // Main video is a magnetic track: an empty track starts at 0, and a drop in free space
     // snaps to the nearest clip boundary so appending never leaves a gap before the new clip.
     const mainVideo = track.kind === 'video';
-    let timeUs = mainVideo && track.clips.length === 0 ? 0 : Math.max(0, ((e.clientX - rect.left) / pxPerSec) * US);
+    // Anchor the new clip to the dragged card's left edge instead of the pointer inside it.
+    const grabOffset = Number(e.dataTransfer.getData(ASSET_GRAB_MIME)) || 0;
+    const dropClientX = e.clientX - grabOffset;
+    let timeUs = mainVideo && track.clips.length === 0 ? 0 : Math.max(0, ((dropClientX - rect.left) / pxPerSec) * US);
     if (!beforeClipId && !(mainVideo && track.clips.length === 0) && useEditorStore.getState().snapEnabled) {
       timeUs = Math.max(0, snapRaw(timeUs, collectSnapTargets(), (8 / pxPerSec) * US));
     }
@@ -1144,7 +1147,14 @@ export function Timeline() {
         </div>
 
         {clipCount === 0 && (
-          <div className="tl-empty-hint" style={{ left: HEAD_W + 24 }}>
+          <div
+            className="tl-empty-hint"
+            style={{
+              left: HEAD_W + 24,
+              top: RULER_H + RULER_GAP + ROW_H / 2,
+              transform: 'translateY(-50%)',
+            }}
+          >
             把素材拖到轨道上，或点击素材右侧的 ＋ 添加到时间线
           </div>
         )}

@@ -110,7 +110,6 @@
 }
 .tl-empty-hint {
   position: absolute;
-  top: 52px;
   padding: 8px 12px;
   border-radius: var(--radius-cards);
   font-size: 12px;

@@ -6,7 +6,7 @@ import { formatBytes, formatShortTime } from '../core/time';
 import type { MediaKindFilter } from '../core/library';
 import { useEditorStore } from '../store/editor';
 import { useClock } from '../engine/clock';
-import { ASSET_IMAGE_MIME, ASSET_MIME } from './dnd';
+import { ASSET_GRAB_MIME, ASSET_IMAGE_MIME, ASSET_MIME } from './dnd';
 
 const ACCEPT =
   'video/*,audio/*,image/*,.mp4,.mov,.m4v,.webm,.mkv,.avi,.mp3,.wav,.m4a,.aac,.flac,.ogg,.opus,.png,.jpg,.jpeg,.webp,.gif,.bmp,.avif';
@@ -151,6 +151,8 @@ export function MediaPanel() {
               className="asset-card"
               draggable
               onDragStart={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                e.dataTransfer.setData(ASSET_GRAB_MIME, String(Math.max(0, e.clientX - rect.left)));
                 e.dataTransfer.setData(ASSET_MIME, asset.id);
                 e.dataTransfer.setData('text/plain', asset.name);
                 if (asset.kind === 'image') e.dataTransfer.setData(ASSET_IMAGE_MIME, asset.id);
