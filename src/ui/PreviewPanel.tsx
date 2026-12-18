@@ -33,13 +33,14 @@ function CurrentTimecode({ fps }: { fps: number }) {
   return <span className="tc-now">{formatTimecode(timeUs, fps)}</span>;
 }
 
-function PlayButton() {
+function PlayButton({ disabled }: { disabled: boolean }) {
   const playing = useClock((s) => s.playing);
   const buffering = useClock((s) => s.buffering);
   return (
     <button
       className={clsx('play-btn', playing && 'playing')}
-      title={buffering ? '正在缓冲…' : playing ? '暂停 (空格)' : '播放 (空格)'}
+      disabled={disabled}
+      title={disabled ? '时间线为空' : buffering ? '正在缓冲…' : playing ? '暂停 (空格)' : '播放 (空格)'}
       aria-label={playing ? '暂停' : '播放'}
       onClick={() => previewEngine.togglePlay()}
     >
@@ -51,6 +52,7 @@ function PlayButton() {
 function TransportBar() {
   const project = useEditorStore((s) => s.project);
   const durationUs = getProjectDuration(project);
+  const empty = project.tracks.every((track) => track.clips.length === 0);
   const fps = project.fps;
   return (
     <div className="transport">
@@ -60,18 +62,19 @@ function TransportBar() {
         <span className="tc-total">{formatTimecode(durationUs, fps)}</span>
       </div>
       <div className="transport-controls">
-        <button className="tbtn" title="回到开头 (Home)" aria-label="回到开头" onClick={() => previewEngine.seekTo(0)}>
+        <button className="tbtn" disabled={empty} title="回到开头 (Home)" aria-label="回到开头" onClick={() => previewEngine.seekTo(0)}>
           <ChevronFirst size={16} />
         </button>
-        <button className="tbtn" title="上一帧 (←)" aria-label="上一帧" onClick={() => previewEngine.stepFrame(-1)}>
+        <button className="tbtn" disabled={empty} title="上一帧 (←)" aria-label="上一帧" onClick={() => previewEngine.stepFrame(-1)}>
           <ChevronLeft size={16} />
         </button>
-        <PlayButton />
-        <button className="tbtn" title="下一帧 (→)" aria-label="下一帧" onClick={() => previewEngine.stepFrame(1)}>
+        <PlayButton disabled={empty} />
+        <button className="tbtn" disabled={empty} title="下一帧 (→)" aria-label="下一帧" onClick={() => previewEngine.stepFrame(1)}>
           <ChevronRight size={16} />
         </button>
         <button
           className="tbtn"
+          disabled={empty}
           title="跳到结尾 (End)"
           aria-label="跳到结尾"
           onClick={() => {

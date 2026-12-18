@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Download, FilePlus2, Loader2, Moon, Redo2, ShieldCheck, Sun, Undo2 } from 'lucide-react';
+import { Download, FilePlus2, Loader2, Moon, PanelLeft, PanelRight, Redo2, ShieldCheck, Sun, Undo2 } from 'lucide-react';
 import clsx from 'clsx';
 import { ASPECT_PRESETS } from '../core/types';
 import { useEditorStore } from '../store/editor';
@@ -14,7 +14,17 @@ function AspectGlyph({ width, height }: { width: number; height: number }) {
   return <span className="aspect-glyph" style={{ width: w, height: h }} />;
 }
 
-export function TopBar() {
+export function TopBar({
+  leftOpen = false,
+  rightOpen = false,
+  onToggleLeft,
+  onToggleRight,
+}: {
+  leftOpen?: boolean;
+  rightOpen?: boolean;
+  onToggleLeft?: () => void;
+  onToggleRight?: () => void;
+}) {
   const project = useEditorStore((s) => s.project);
   const canUndo = useEditorStore((s) => s.past.length > 0);
   const canRedo = useEditorStore((s) => s.future.length > 0);
@@ -82,6 +92,18 @@ export function TopBar() {
         />
       </div>
 
+      <span className="tb-divider panel-toggle-divider" />
+      <button
+        type="button"
+        className={clsx('icon-btn panel-toggle', leftOpen && 'active')}
+        title={leftOpen ? '收起素材库' : '展开素材库'}
+        aria-label={leftOpen ? '收起素材库' : '展开素材库'}
+        aria-pressed={leftOpen}
+        onClick={onToggleLeft}
+      >
+        <PanelLeft size={16} />
+      </button>
+
       <span className="local-pill" title="素材仅在本机浏览器内解码和合成，不会上传到任何服务器">
         <ShieldCheck size={14} />
         本地处理 · 素材不上传
@@ -106,6 +128,17 @@ export function TopBar() {
           );
         })}
       </div>
+
+      <button
+        type="button"
+        className={clsx('icon-btn panel-toggle', rightOpen && 'active')}
+        title={rightOpen ? '收起属性面板' : '展开属性面板'}
+        aria-label={rightOpen ? '收起属性面板' : '展开属性面板'}
+        aria-pressed={rightOpen}
+        onClick={onToggleRight}
+      >
+        <PanelRight size={16} />
+      </button>
 
       <button
         className="icon-btn theme-toggle"

@@ -23,6 +23,8 @@ export interface Asset {
   decodable: boolean;
   hasAudioTrack: boolean;
   thumbnail?: string;
+  /** Thumbnail generator revision; older assets are regenerated from local bytes on load. */
+  thumbVersion?: number;
   waveform?: number[];
   warning?: string;
   createdAt: number;

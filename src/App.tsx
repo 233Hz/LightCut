@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ImagePlus, Loader2, Upload } from 'lucide-react';
+import clsx from 'clsx';
 import { US } from './core/time';
 import { getProjectDuration } from './core/project';
 import { isImageFile } from './core/media';
@@ -27,15 +28,47 @@ function isOverPreviewStage(target: EventTarget | null): boolean {
   return Boolean(el?.closest('.preview-stage'));
 }
 
+const NARROW_QUERY = '(max-width: 1100px)';
+
 export default function App() {
   const hydrated = useEditorStore((s) => s.hydrated);
   const [fileDrag, setFileDrag] = useState(false);
   const [dropTarget, setDropTarget] = useState<'library' | 'frame'>('library');
+  const [narrow, setNarrow] = useState(() => window.matchMedia(NARROW_QUERY).matches);
+  const [leftOpen, setLeftOpen] = useState(false);
+  const [rightOpen, setRightOpen] = useState(false);
 
   useEffect(() => {
     void useEditorStore.getState().init();
     void requestPersistentStorage();
   }, []);
+
+  // Narrow windows collapse both side panels into slide-over drawers (toggled from the top bar).
+  useEffect(() => {
+    const mq = window.matchMedia(NARROW_QUERY);
+    const onChange = () => {
+      setNarrow(mq.matches);
+      if (!mq.matches) {
+        setLeftOpen(false);
+        setRightOpen(false);
+      }
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const toggleLeft = () => {
+    setLeftOpen((open) => !open);
+    setRightOpen(false);
+  };
+  const toggleRight = () => {
+    setRightOpen((open) => !open);
+    setLeftOpen(false);
+  };
+  const closeDrawers = () => {
+    setLeftOpen(false);
+    setRightOpen(false);
+  };
 
   // ---- Global file drop: import dropped local files from anywhere ---------
   useEffect(() => {
@@ -152,12 +185,13 @@ export default function App() {
         return;
       }
       if (key === 'Escape') {
-        editor.clearSelection();
+        if (narrow && (leftOpen || rightOpen)) closeDrawers();
+        else editor.clearSelection();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [narrow, leftOpen, rightOpen]);
 
   // ---- Never let Ctrl/⌘ + wheel zoom the browser page ----
   // Timeline and preview attach their own handlers to zoom their content.
@@ -191,11 +225,19 @@ export default function App() {
 
   return (
     <div className="app">
-      <TopBar />
-      <div className="workspace">
+      <TopBar
+        leftOpen={leftOpen}
+        rightOpen={rightOpen}
+        onToggleLeft={toggleLeft}
+        onToggleRight={toggleRight}
+      />
+      <div className={clsx('workspace', narrow && 'is-narrow', leftOpen && 'left-open', rightOpen && 'right-open')}>
         <MediaPanel />
         <PreviewPanel />
         <Inspector />
+        {narrow && (leftOpen || rightOpen) && (
+          <button type="button" className="drawer-backdrop" aria-label="关闭面板" onClick={closeDrawers} />
+        )}
       </div>
       <Timeline />
       <ExportDialog />

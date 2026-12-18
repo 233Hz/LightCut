@@ -21,11 +21,11 @@
   max-height: min(92vh, 900px);
   display: flex;
   flex-direction: column;
-  border-radius: var(--radius-cards);
+  border-radius: 12px;
   background: var(--modal-bg);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-subtle);
   box-shadow: var(--shadow-flyout);
   animation: fadeIn 120ms var(--ease);
   overflow: hidden;
@@ -133,11 +133,11 @@
   flex-direction: column;
   align-items: flex-start;
   gap: 4px;
-  padding: 12px 16px;
+  padding: 12px;
   border-radius: var(--radius-cards);
   text-align: left;
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   transition: background-color var(--duration) var(--ease), border-color var(--duration) var(--ease);
 }
 .option-card:hover:not(:disabled) {
@@ -147,26 +147,25 @@
   opacity: 0.4;
   cursor: not-allowed;
 }
+.option-card .option-title {
+  padding-right: 20px;
+}
 .option-card .option-sub {
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  padding-right: 8px;
+  padding-right: 20px;
 }
 .option-card.active {
-  background: var(--accent-soft);
+  background: var(--surface-active);
   border-color: var(--accent-line);
 }
-.option-card.active::after {
-  content: '';
+.option-check {
   position: absolute;
-  top: 12px;
-  right: 12px;
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-pills);
-  background: var(--color-indigo);
+  top: 11px;
+  right: 11px;
+  color: var(--color-indigo);
 }
 .option-title {
   font-size: 13px;
@@ -190,7 +189,7 @@
   padding: 16px;
   border-radius: var(--radius-cards);
   background: var(--surface);
-  border: 1px solid var(--border-subtle);
+  border: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -228,7 +227,7 @@
   gap: 8px;
   padding: 8px 12px;
   border-radius: var(--radius-cards);
-  border: 1px solid var(--danger-line);
+  border: 0;
   font-size: 12px;
   line-height: 1.5;
   color: var(--color-red);
@@ -331,7 +330,7 @@
   margin-top: 16px;
   padding: 12px 16px;
   border-radius: var(--radius-cards);
-  border: 1px solid var(--border-subtle);
+  border: 0;
   font-size: 12px;
   line-height: 1.5;
   color: var(--text-3);
@@ -352,14 +351,14 @@
   text-align: center;
 }
 .done-icon {
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
   border-radius: var(--radius-pills);
   display: grid;
   place-items: center;
   color: var(--color-green);
   background: var(--green-soft);
-  border: 1px solid var(--green-line);
+  border: 0;
   margin-bottom: 12px;
 }
 .done-title {
@@ -386,6 +385,9 @@
   margin-top: 12px;
 }
 .done-meta .meta-chip {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--radius-small);
   color: var(--text-3);
   background: var(--surface);
 }
@@ -421,12 +423,12 @@
   align-items: center;
   gap: 4px;
   padding: 24px 32px;
-  border-radius: var(--radius-cards);
+  border-radius: 12px;
   color: var(--text-1);
   background: var(--drop-card-bg);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
-  border: 1px dashed var(--accent-line);
+  border: 1px dashed var(--border-strong);
   box-shadow: var(--shadow-flyout);
 }
 .drop-card > svg {

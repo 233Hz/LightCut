@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { AlertTriangle, CheckCircle2, Download, Info, Loader2, X } from 'lucide-react';
+import { AlertTriangle, Check, CheckCircle2, Download, Info, Loader2, X } from 'lucide-react';
 import clsx from 'clsx';
 import { US, formatBytes, formatShortTime } from '../core/time';
 import { extractClipProject, findClip, getProjectDuration } from '../core/project';
@@ -213,6 +213,7 @@ function ExportForm({
             >
               <span className="option-title">整个时间线</span>
               <span className="option-hint">导出所有轨道上的全部内容</span>
+              {scope === 'project' && <Check size={14} className="option-check" />}
             </button>
             <button
               type="button"
@@ -224,6 +225,7 @@ function ExportForm({
               <span className="option-title">当前所选片段</span>
               <span className="option-sub">{selectedClipLabel ?? '未选择片段'}</span>
               <span className="option-hint">仅渲染该片段，忽略其他轨道与转场</span>
+              {scope === 'clip' && <Check size={14} className="option-check" />}
             </button>
           </div>
         </div>
@@ -256,6 +258,7 @@ function ExportForm({
                     {dims.width}×{dims.height}
                   </span>
                   <span className="option-hint">{res.hint}</span>
+                  {active && <Check size={14} className="option-check" />}
                 </button>
               );
             })}
@@ -275,6 +278,7 @@ function ExportForm({
                 >
                   <span className="option-title">{item.label}</span>
                   <span className="option-hint">{item.hint}</span>
+                  {active && <Check size={14} className="option-check" />}
                 </button>
               );
             })}
@@ -294,6 +298,7 @@ function ExportForm({
                 >
                   <span className="option-title">{q.label}</span>
                   <span className="option-hint">{q.hint}</span>
+                  {active && <Check size={14} className="option-check" />}
                 </button>
               );
             })}

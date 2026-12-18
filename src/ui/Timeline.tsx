@@ -43,6 +43,9 @@ import { useElementSize } from './hooks';
 import { isZoomGesture, zoomFactorFromWheel } from './zoom';
 
 const HEAD_W = 160;
+/** Breathing gutter between the sticky track-head rail and the time content (CapCut-style). */
+const CONTENT_GAP = 16;
+const CONTENT_LEFT = HEAD_W + CONTENT_GAP;
 const RULER_H = 32;
 const ROW_H = 56;
 const ROW_GAP = 4;
@@ -51,7 +54,7 @@ const BOTTOM_PAD = 8;
 
 /** Subscribes only to the clock so 60fps playhead movement never re-renders the whole timeline. */
 function TimelinePlayhead({ pxPerSec, disabled }: { pxPerSec: number; disabled?: boolean }) {
-  const left = useClock((s) => HEAD_W + (s.timeUs / US) * pxPerSec);
+  const left = useClock((s) => CONTENT_LEFT + (s.timeUs / US) * pxPerSec);
   return (
     <div className={clsx('tl-playhead', disabled && 'disabled')} style={{ transform: `translateX(${left}px)` }}>
       <div className="tl-playhead-line" />
@@ -212,13 +215,13 @@ export function Timeline() {
   }, [assets]);
 
   const tracks = project.tracks;
-  const contentWidth = Math.max(280, size.width - HEAD_W, (Math.max(getProjectDuration(project) / US + 6, 10)) * pxPerSec);
+  const contentWidth = Math.max(280, size.width - CONTENT_LEFT, (Math.max(getProjectDuration(project) / US + 6, 10)) * pxPerSec);
   const contentHeight = RULER_H + RULER_GAP + tracks.length * (ROW_H + ROW_GAP) + BOTTOM_PAD;
   const ticks = useMemo(() => buildRulerTicks(contentWidth, pxPerSec), [contentWidth, pxPerSec]);
   const clipCount = tracks.reduce((n, t) => n + t.clips.length, 0);
-  const timelineEmpty = getProjectDuration(project) <= 0;
+  const timelineEmpty = clipCount === 0;
 
-  // An empty timeline always parks the playhead at the start and keeps it disabled.
+  // An empty timeline always parks the playhead at the start and keeps it locked.
   useEffect(() => {
     if (timelineEmpty && useClock.getState().timeUs !== 0) previewEngine.seekTo(0);
   }, [timelineEmpty]);
@@ -234,12 +237,12 @@ export function Timeline() {
     const wheelAnchor = wheelAnchorRef.current;
     wheelAnchorRef.current = null;
     if (wheelAnchor) {
-      el.scrollLeft = Math.max(0, wheelAnchor.timeSec * pxPerSec + HEAD_W - wheelAnchor.viewX);
+      el.scrollLeft = Math.max(0, wheelAnchor.timeSec * pxPerSec + CONTENT_LEFT - wheelAnchor.viewX);
       return;
     }
     const tSec = useClock.getState().timeUs / US;
-    const viewX = tSec * prev + HEAD_W - el.scrollLeft;
-    el.scrollLeft = Math.max(0, tSec * pxPerSec + HEAD_W - viewX);
+    const viewX = tSec * prev + CONTENT_LEFT - el.scrollLeft;
+    el.scrollLeft = Math.max(0, tSec * pxPerSec + CONTENT_LEFT - viewX);
   }, [pxPerSec, scrollRef]);
 
   // ---- Wheel: Ctrl/⌘ + wheel zooms; plain wheel pans the timeline horizontally ----
@@ -256,7 +259,7 @@ export function Timeline() {
         const rect = el.getBoundingClientRect();
         const viewX = e.clientX - rect.left;
         wheelAnchorRef.current = {
-          timeSec: (viewX + el.scrollLeft - HEAD_W) / current,
+          timeSec: (viewX + el.scrollLeft - CONTENT_LEFT) / current,
           viewX,
         };
         store.setZoom(next);
@@ -281,11 +284,11 @@ export function Timeline() {
       if (!state.playing || state.timeUs === prev.timeUs) return;
       const el = scrollRef.current;
       if (!el) return;
-      const x = HEAD_W + (state.timeUs / US) * pxPerSec;
-      const viewStart = el.scrollLeft + HEAD_W;
+      const x = CONTENT_LEFT + (state.timeUs / US) * pxPerSec;
+      const viewStart = el.scrollLeft + CONTENT_LEFT;
       const viewEnd = el.scrollLeft + el.clientWidth;
       if (x > viewEnd - 48 || x < viewStart) {
-        el.scrollLeft = Math.max(0, x - HEAD_W - 64);
+        el.scrollLeft = Math.max(0, x - CONTENT_LEFT - 64);
       }
     });
   }, [pxPerSec, scrollRef]);
@@ -631,7 +634,7 @@ export function Timeline() {
       const el = scrollRef.current;
       if (el) {
         const rect = el.getBoundingClientRect();
-        const leftEdge = rect.left + HEAD_W + 44;
+        const leftEdge = rect.left + CONTENT_LEFT + 44;
         const rightEdge = rect.right - 44;
         let speed = 0;
         if (latestClientX < leftEdge) speed = -clamp((leftEdge - latestClientX) / 44, 0, 1) * 14;
@@ -646,6 +649,18 @@ export function Timeline() {
     };
 
     const move = (ev: PointerEvent) => {
+      // Releasing the mouse outside the browser window can drop pointerup entirely; as soon
+      // as the pointer exits the viewport, commit the drag so the clip never stays hidden.
+      if (
+        ev.clientX <= 0 ||
+        ev.clientY <= 0 ||
+        ev.clientX >= window.innerWidth - 1 ||
+        ev.clientY >= window.innerHeight - 1
+      ) {
+        cleanup();
+        if (dragging) finishDrag();
+        return;
+      }
       latestClientX = ev.clientX;
       latestClientY = ev.clientY;
       const dx = ev.clientX - startClientX;
@@ -675,6 +690,8 @@ export function Timeline() {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       window.removeEventListener('pointercancel', cancel);
+      window.removeEventListener('pointerout', onPointerOut);
+      window.removeEventListener('blur', onBlur);
       if (rafId) {
         cancelAnimationFrame(rafId);
         rafId = 0;
@@ -690,9 +707,18 @@ export function Timeline() {
       cleanup();
       if (dragging) finishDrag();
     };
+    // Leaving the browser window (pointerout with no related target) while dragging ends the
+    // gesture at the last valid position instead of stranding the clip in a hidden drag state.
+    const onPointerOut = (ev: PointerEvent) => {
+      if (ev.relatedTarget) return;
+      if (dragging) cancel();
+    };
+    const onBlur = () => cancel();
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
     window.addEventListener('pointercancel', cancel);
+    window.addEventListener('pointerout', onPointerOut);
+    window.addEventListener('blur', onBlur);
   };
 
   const onTrimPointerDown = (e: ReactPointerEvent<HTMLDivElement>, clip: Clip, edge: 'start' | 'end') => {
@@ -775,11 +801,14 @@ export function Timeline() {
     // Main video is a magnetic track: an empty track starts at 0, and a drop in free space
     // snaps to the nearest clip boundary so appending never leaves a gap before the new clip.
     const mainVideo = track.kind === 'video';
+    // An empty track (main, overlay, text or audio) always starts at the very beginning so the
+    // drop never leaves a stray gap caused by the pointer offset inside the dragged card.
+    const emptyTrack = track.clips.length === 0;
     // Anchor the new clip to the dragged card's left edge instead of the pointer inside it.
     const grabOffset = Number(e.dataTransfer.getData(ASSET_GRAB_MIME)) || 0;
     const dropClientX = e.clientX - grabOffset;
-    let timeUs = mainVideo && track.clips.length === 0 ? 0 : Math.max(0, ((dropClientX - rect.left) / pxPerSec) * US);
-    if (!beforeClipId && !(mainVideo && track.clips.length === 0) && useEditorStore.getState().snapEnabled) {
+    let timeUs = emptyTrack ? 0 : Math.max(0, ((dropClientX - rect.left) / pxPerSec) * US);
+    if (!beforeClipId && !emptyTrack && useEditorStore.getState().snapEnabled) {
       timeUs = Math.max(0, snapRaw(timeUs, collectSnapTargets(), (8 / pxPerSec) * US));
     }
     if (!beforeClipId && mainVideo && track.clips.length > 0) {
@@ -810,7 +839,7 @@ export function Timeline() {
   const store = useEditorStore.getState();
   const fitZoom = () => {
     const durSec = Math.max(1, getProjectDuration(useEditorStore.getState().project) / US + 1);
-    const available = Math.max(200, size.width - HEAD_W - 32);
+    const available = Math.max(200, size.width - CONTENT_LEFT - 32);
     useEditorStore.getState().setZoom(clamp(available / durSec, 16, 260));
     if (scrollRef.current) scrollRef.current.scrollLeft = 0;
   };
@@ -916,7 +945,7 @@ export function Timeline() {
       <div className="tl-scroll" ref={scrollRef}>
         <div
           className="tl-content"
-          style={{ width: HEAD_W + contentWidth, height: contentHeight }}
+          style={{ width: CONTENT_LEFT + contentWidth, height: contentHeight }}
           onPointerDown={onContentPointerDown}
         >
           <div className="tl-ruler-row" style={{ height: RULER_H, marginBottom: RULER_GAP }}>
@@ -1150,7 +1179,7 @@ export function Timeline() {
           <div
             className="tl-empty-hint"
             style={{
-              left: HEAD_W + 24,
+              left: CONTENT_LEFT + 24,
               top: RULER_H + RULER_GAP + ROW_H / 2,
               transform: 'translateY(-50%)',
             }}

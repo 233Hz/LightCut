@@ -6,7 +6,13 @@ import { renderImageContained } from './render';
 
 const IMAGE_EXT = /\.(png|jpe?g|webp|gif|bmp|avif)$/i;
 
-function thumbCanvas(image: ImageBitmap, width = 360, height = 240): string {
+/** Bump when thumbnail geometry/encoding changes so persisted assets get regenerated. */
+export const THUMB_VERSION = 2;
+
+const THUMB_W = 384;
+const THUMB_H = 216;
+
+function thumbCanvas(image: ImageBitmap, width = THUMB_W, height = THUMB_H): string {
   const doc = document.createElement('canvas');
   doc.width = width;
   doc.height = height;
@@ -14,9 +20,10 @@ function thumbCanvas(image: ImageBitmap, width = 360, height = 240): string {
   if (!ctx) return '';
   ctx.fillStyle = '#111317';
   ctx.fillRect(0, 0, width, height);
-  const fit = Math.min(width / Math.max(1, image.width), height / Math.max(1, image.height));
-  const dw = image.width * fit;
-  const dh = image.height * fit;
+  // Cover-crop into the 16:9 thumbnail box so no letterbox bars get baked into the image.
+  const scale = Math.max(width / Math.max(1, image.width), height / Math.max(1, image.height));
+  const dw = image.width * scale;
+  const dh = image.height * scale;
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(image, (width - dw) / 2, (height - dh) / 2, dw, dh);
@@ -57,6 +64,7 @@ async function probeImage(file: File, id: string): Promise<Asset> {
       decodable: true,
       hasAudioTrack: false,
       thumbnail,
+      thumbVersion: THUMB_VERSION,
       createdAt: Date.now(),
     };
   } finally {
@@ -131,9 +139,9 @@ export async function probeFile(file: File): Promise<Asset> {
     if (videoTrack && videoDecodable) {
       try {
         const sink = new CanvasSink(videoTrack, {
-          width: 360,
-          height: 240,
-          fit: 'contain',
+          width: THUMB_W,
+          height: THUMB_H,
+          fit: 'cover',
           alpha: false,
         });
         const ts = Math.min(0.25, Math.max(0, durationSec * 0.1));
@@ -164,9 +172,53 @@ export async function probeFile(file: File): Promise<Asset> {
       decodable: true,
       hasAudioTrack,
       thumbnail,
+      thumbVersion: THUMB_VERSION,
       warning,
       createdAt: Date.now(),
     };
+  } finally {
+    try {
+      input.dispose();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+/**
+ * Rebuilds a 16:9 cover-cropped thumbnail from the stored local file.
+ * Used to migrate assets imported by older builds that baked letterbox bars into thumbnails.
+ */
+export async function regenerateThumbnail(file: Blob, kind: AssetKind, durationUs: number): Promise<string | undefined> {
+  if (kind === 'image') {
+    let bitmap: ImageBitmap | undefined;
+    try {
+      bitmap = await createImageBitmap(file);
+      return thumbCanvas(bitmap);
+    } catch {
+      return undefined;
+    } finally {
+      bitmap?.close();
+    }
+  }
+  if (kind !== 'video') return undefined;
+  const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(file) });
+  try {
+    const videoTrack = await input.getPrimaryVideoTrack().catch(() => null);
+    if (!videoTrack) return undefined;
+    const decodable = await videoTrack.canDecode().catch(() => false);
+    if (!decodable) return undefined;
+    const sink = new CanvasSink(videoTrack, { width: THUMB_W, height: THUMB_H, fit: 'cover', alpha: false });
+    const durationSec = durationUs > 0 ? durationUs / US : 0;
+    const ts = Math.min(0.25, Math.max(0, durationSec * 0.1));
+    let wrapped = await sink.getCanvas(ts);
+    if (!wrapped) wrapped = await sink.getCanvas(0);
+    if (!wrapped) return undefined;
+    const canvas = wrapped.canvas as HTMLCanvasElement;
+    if (typeof canvas.toDataURL !== 'function') return undefined;
+    return canvas.toDataURL('image/jpeg', 0.82);
+  } catch {
+    return undefined;
   } finally {
     try {
       input.dispose();

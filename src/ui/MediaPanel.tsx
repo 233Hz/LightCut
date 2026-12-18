@@ -1,5 +1,5 @@
-import { useMemo, useRef } from 'react';
-import { Film, Folder, Image as ImageIcon, LayoutGrid, Loader2, Music, PictureInPicture2, Plus, Trash2, Upload } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
+import { Film, Folder, Image as ImageIcon, LayoutGrid, Loader2, Music, Upload } from 'lucide-react';
 import clsx from 'clsx';
 import type { Asset } from '../core/types';
 import { formatBytes, formatShortTime } from '../core/time';
@@ -7,6 +7,7 @@ import type { MediaKindFilter } from '../core/library';
 import { useEditorStore } from '../store/editor';
 import { useClock } from '../engine/clock';
 import { ASSET_GRAB_MIME, ASSET_IMAGE_MIME, ASSET_MIME } from './dnd';
+import { AssetContextMenu } from './AssetContextMenu';
 
 const ACCEPT =
   'video/*,audio/*,image/*,.mp4,.mov,.m4v,.webm,.mkv,.avi,.mp3,.wav,.m4a,.aac,.flac,.ogg,.opus,.png,.jpg,.jpeg,.webp,.gif,.bmp,.avif';
@@ -59,6 +60,7 @@ export function MediaPanel() {
   const mediaKind = useEditorStore((s) => s.mediaKind);
   const importingCount = useEditorStore((s) => s.importingCount);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const [menu, setMenu] = useState<{ assetId: string; x: number; y: number } | null>(null);
 
   const openPicker = () => inputRef.current?.click();
   const act = () => useEditorStore.getState();
@@ -151,7 +153,17 @@ export function MediaPanel() {
               className="asset-card"
               draggable
               onDragStart={(e) => {
+                setMenu(null);
                 const rect = e.currentTarget.getBoundingClientRect();
+                const thumb = e.currentTarget.querySelector<HTMLElement>('.asset-thumb');
+                if (thumb) {
+                  // Drag only the thumbnail: the browser's default drag image for the card
+                  // would also include the filename / metadata underneath it.
+                  const thumbRect = thumb.getBoundingClientRect();
+                  const offsetX = Math.max(0, Math.min(e.clientX - thumbRect.left, thumbRect.width));
+                  const offsetY = Math.max(0, Math.min(e.clientY - thumbRect.top, thumbRect.height));
+                  e.dataTransfer.setDragImage(thumb, offsetX, offsetY);
+                }
                 e.dataTransfer.setData(ASSET_GRAB_MIME, String(Math.max(0, e.clientX - rect.left)));
                 e.dataTransfer.setData(ASSET_MIME, asset.id);
                 e.dataTransfer.setData('text/plain', asset.name);
@@ -159,8 +171,13 @@ export function MediaPanel() {
                 e.dataTransfer.effectAllowed = 'copyMove';
               }}
               onDoubleClick={() => addToTimeline(asset)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setMenu({ assetId: asset.id, x: e.clientX, y: e.clientY });
+              }}
               title={
-                `${asset.name}\n双击添加到时间线，或拖到指定轨道` +
+                `${asset.name}\n双击添加到时间线，或拖到指定轨道；右键查看更多操作` +
                 (asset.kind === 'image' ? '\n拖到预览画面可叠加到当前画面' : '')
               }
             >
@@ -188,40 +205,6 @@ export function MediaPanel() {
                   {assetMeta(asset)}
                 </div>
               </div>
-              <div className="asset-actions">
-                {asset.kind === 'image' && (
-                  <button
-                    className="icon-btn sm accent"
-                    title="叠加到当前画面（在播放头处作为画中画添加）"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      act().addImageToFrame(asset.id, { atUs: useClock.getState().timeUs });
-                    }}
-                  >
-                    <PictureInPicture2 size={15} />
-                  </button>
-                )}
-                <button
-                  className="icon-btn sm accent"
-                  title="添加到时间线（播放头位置）"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    addToTimeline(asset);
-                  }}
-                >
-                  <Plus size={16} />
-                </button>
-                <button
-                  className="icon-btn sm danger"
-                  title="从素材库删除"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void act().removeAsset(asset.id);
-                  }}
-                >
-                  <Trash2 size={14} />
-                </button>
-              </div>
             </div>
           );
         })}
@@ -241,8 +224,18 @@ export function MediaPanel() {
 
       <div className="panel-foot">
         <span className="dot" />
-        可拖入文件导入 · 拖动素材到时间线
+        可拖入文件导入 · 拖动素材到时间线 · 右键查看操作
       </div>
+
+      {menu && (
+        <AssetContextMenu
+          key={menu.assetId}
+          assetId={menu.assetId}
+          x={menu.x}
+          y={menu.y}
+          onClose={() => setMenu(null)}
+        />
+      )}
     </aside>
   );
 }

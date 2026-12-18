@@ -53,7 +53,7 @@ import {
   MIN_SPEED,
 } from '../core/project';
 import { clamp } from '../core/time';
-import { probeFile, extractWaveform, isImageFile } from '../core/media';
+import { probeFile, extractWaveform, isImageFile, regenerateThumbnail, THUMB_VERSION } from '../core/media';
 import {
   FOLDER_ALL,
   FOLDER_NAME_MAX,
@@ -66,6 +66,7 @@ import {
 import { runtime } from '../core/runtime';
 import {
   deleteAssetFile,
+  loadAssetFile,
   loadSnapshot,
   saveAssetFile,
   saveSnapshot,
@@ -366,6 +367,34 @@ export const useEditorStore = create<EditorState>()((set, get) => {
             future: [],
           });
           clampClock(project, 0);
+          // Assets imported by older builds may carry letterboxed thumbnails; rebuild them
+          // from the local file store in the background so existing projects heal on reload.
+          const stale = assets.filter((asset) => asset.thumbVersion !== THUMB_VERSION);
+          if (stale.length > 0) {
+            void (async () => {
+              const patches = new Map<string, Partial<Asset>>();
+              for (const asset of stale) {
+                const patch: Partial<Asset> = { thumbVersion: THUMB_VERSION };
+                try {
+                  const blob = await loadAssetFile(asset.id);
+                  if (blob && (asset.kind === 'image' || asset.kind === 'video')) {
+                    const thumbnail = await regenerateThumbnail(blob, asset.kind, asset.durationUs);
+                    if (thumbnail) patch.thumbnail = thumbnail;
+                  }
+                } catch {
+                  // Keep the existing thumbnail if the source file is unavailable.
+                }
+                patches.set(asset.id, patch);
+              }
+              set((state) => ({
+                assets: state.assets.map((asset) => {
+                  const patch = patches.get(asset.id);
+                  return patch ? { ...asset, ...patch } : asset;
+                }),
+              }));
+              scheduleSave();
+            })();
+          }
           return;
         }
       } catch (err) {

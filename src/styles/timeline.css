@@ -11,21 +11,21 @@
   display: flex;
   flex-direction: column;
   border-radius: 0;
-  background: var(--color-near-black);
+  background: var(--bg-panel);
   border: 0;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--border-subtle);
   overflow: hidden;
 }
 
 .tl-toolbar {
   flex-shrink: 0;
-  height: 40px;
+  height: 44px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   padding: 0 16px;
-  background: var(--color-near-black);
+  background: var(--bg-panel);
   border-bottom: 1px solid var(--border-subtle);
 }
 .tl-tools {
@@ -44,17 +44,17 @@
 .tool-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 32px;
+  gap: 5px;
+  height: 30px;
   padding: 0 8px;
-  border-radius: var(--radius-buttons);
+  border-radius: var(--radius-small);
   font-size: 12px;
   font-weight: var(--font-weight-medium);
   color: var(--text-2);
   white-space: nowrap;
-  border: 1px solid transparent;
+  border: 0;
   transition: background-color var(--duration) var(--ease), color var(--duration) var(--ease),
-    border-color var(--duration) var(--ease), opacity var(--duration) var(--ease);
+    opacity var(--duration) var(--ease);
 }
 .tool-btn svg {
   color: var(--text-4);
@@ -62,21 +62,19 @@
 .tool-btn:hover:not(:disabled) {
   color: var(--text-1);
   background: var(--surface-hover);
-  border-color: var(--border);
 }
 .tool-btn:hover:not(:disabled) svg {
-  color: var(--text-1);
+  color: var(--text-2);
 }
 .tool-btn:active:not(:disabled) {
-  opacity: 0.8;
+  opacity: 0.82;
 }
 .tool-btn:disabled {
   opacity: 0.4;
 }
 .tool-btn.active {
   color: var(--text-1);
-  background: var(--accent-soft);
-  border-color: var(--accent-line);
+  background: var(--surface-active);
 }
 .tool-btn.active svg {
   color: var(--text-1);
@@ -102,7 +100,9 @@
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  background: var(--color-near-black);
+  /* Same base as the panel / sticky heads so the gutter, row gaps and ruler read as one surface;
+     lanes sit on top as subtle tonal fills. */
+  background: var(--bg-panel);
 }
 .tl-content {
   position: relative;
@@ -111,11 +111,11 @@
 .tl-empty-hint {
   position: absolute;
   padding: 8px 12px;
-  border-radius: var(--radius-cards);
+  border-radius: var(--radius-small);
   font-size: 12px;
   color: var(--text-3);
   background: var(--surface);
-  border: 1px dashed var(--border-dashed);
+  border: 0;
   pointer-events: none;
   white-space: nowrap;
   z-index: 1;
@@ -128,27 +128,43 @@
   top: 0;
   z-index: 8;
   display: flex;
+  gap: 16px;
 }
 
 .tl-corner {
   position: sticky;
   left: 0;
-  z-index: 2;
+  z-index: 4;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 0 8px 0 16px;
-  background: var(--color-panel-solid);
+  background: var(--bg-panel);
   border-right: 1px solid var(--border-subtle);
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--border-subtle);
 }
 .corner-label {
   font-size: 11px;
-  font-weight: var(--font-weight-semibold);
-  letter-spacing: 0.02em;
+  font-weight: var(--font-weight-medium);
+  letter-spacing: 0.04em;
   color: var(--text-4);
   text-transform: uppercase;
+}
+/* Fill the 4px row gap under the sticky head/corner so the playhead never peeks through the header rail. */
+.tl-corner::after,
+.tl-head::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: 4px;
+  background: var(--bg-panel);
+  pointer-events: none;
+}
+.tl-corner::after {
+  z-index: 1;
 }
 .corner-actions {
   display: flex;
@@ -159,25 +175,23 @@
   width: 24px;
   height: 24px;
   border-radius: var(--radius-small);
-  border: 1px solid transparent;
+  border: 0;
   display: grid;
   place-items: center;
   color: var(--text-3);
-  transition: background-color var(--duration) var(--ease), color var(--duration) var(--ease),
-    border-color var(--duration) var(--ease);
+  transition: background-color var(--duration) var(--ease), color var(--duration) var(--ease);
 }
 .corner-btn:hover {
   color: var(--text-1);
   background: var(--surface-hover);
-  border-color: var(--border);
 }
 
 .tl-ruler {
   position: relative;
   flex-shrink: 0;
   cursor: ew-resize;
-  background: var(--color-panel-solid);
-  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border-subtle);
   touch-action: none;
 }
 .tl-ruler.disabled {
@@ -236,19 +250,20 @@
 
 .tl-row {
   display: flex;
+  gap: 16px;
   position: relative;
 }
 .tl-head {
   position: sticky;
   left: 0;
-  z-index: 5;
+  z-index: 9;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 4px;
   padding: 0 8px 0 16px;
-  background: var(--color-near-black);
+  background: var(--bg-panel);
   border-right: 1px solid var(--border-subtle);
   transition: opacity var(--duration) var(--ease);
 }
@@ -271,7 +286,6 @@
   place-items: center;
   color: var(--text-3);
   background: var(--surface);
-  border: 1px solid var(--border-subtle);
 }
 .track-icon.k-overlay,
 .track-icon.k-text,
@@ -296,35 +310,30 @@
   width: 24px;
   height: 24px;
   border-radius: var(--radius-small);
-  border: 1px solid transparent;
+  border: 0;
   display: grid;
   place-items: center;
   color: var(--text-4);
-  transition: background-color var(--duration) var(--ease), color var(--duration) var(--ease),
-    border-color var(--duration) var(--ease);
+  transition: background-color var(--duration) var(--ease), color var(--duration) var(--ease);
 }
 .head-btn:hover {
   background: var(--surface-hover);
-  border-color: var(--border);
   color: var(--text-1);
 }
 .head-btn.off {
   color: var(--color-amber);
   background: var(--warning-soft);
-  border-color: var(--warning-line);
 }
 .head-btn.danger:hover {
   color: var(--color-red);
   background: var(--danger-soft);
-  border-color: var(--danger-line);
 }
 
 .tl-lane {
   position: relative;
   flex-shrink: 0;
-  border-radius: var(--radius-cards);
-  background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--lane-inset);
+  border-radius: var(--radius-small);
+  background: var(--lane-bg);
   transition: background-color var(--duration) var(--ease), opacity var(--duration) var(--ease);
   touch-action: none;
 }
@@ -353,25 +362,23 @@
 /* ---- Clips --------------------------------------------------------------- */
 
 .tl-clip {
-  --clip-fill: color-mix(in srgb, var(--color-indigo) 48%, #151a26);
-  --clip-fill-hover: color-mix(in srgb, var(--color-indigo) 56%, #151a26);
-  --clip-edge: color-mix(in srgb, var(--color-indigo) 68%, #0e131d);
-  --clip-bar: color-mix(in srgb, var(--color-indigo) 20%, #111722);
   position: absolute;
   top: 0;
   bottom: 0;
   z-index: 1;
-  border-radius: 8px;
+  border-radius: var(--radius-small);
   overflow: hidden;
   cursor: grab;
-  border: 1px solid var(--clip-edge);
-  background: var(--clip-fill);
-  color: #eef4ff;
-  transition: border-color var(--duration) var(--ease), box-shadow var(--duration) var(--ease);
+  border: 1px solid var(--clip-border);
+  background: var(--clip-bg);
+  color: var(--clip-text);
+  transition: border-color var(--duration) var(--ease), background-color var(--duration) var(--ease),
+    box-shadow var(--duration) var(--ease);
   touch-action: none;
 }
 .tl-clip:hover {
-  border-color: color-mix(in srgb, var(--color-indigo) 45%, white);
+  background: var(--clip-bg-hover);
+  border-color: var(--clip-border-hover);
 }
 .tl-clip:active {
   cursor: grabbing;
@@ -388,7 +395,7 @@
 .tl-lane .tl-clip.settling {
   z-index: 4;
   cursor: grabbing;
-  border-color: color-mix(in srgb, var(--color-indigo) 40%, white);
+  border-color: var(--accent-line);
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.32), var(--shadow-flyout);
 }
 .tl-lane .tl-clip.dragging {
@@ -403,19 +410,8 @@
   pointer-events: none;
   cursor: grabbing;
   opacity: 0.97;
-  border-color: color-mix(in srgb, var(--color-indigo) 40%, white);
+  border-color: var(--accent-line);
   box-shadow: 0 14px 32px rgba(0, 0, 0, 0.38), var(--shadow-flyout);
-}
-.tl-clip.kind-video,
-.tl-clip.kind-image,
-.tl-clip.kind-audio {
-  background: var(--clip-fill);
-  border-color: var(--clip-edge);
-}
-.tl-clip.kind-video:hover,
-.tl-clip.kind-image:hover,
-.tl-clip.kind-audio:hover {
-  border-color: color-mix(in srgb, var(--color-indigo) 45%, white);
 }
 .tl-clip.kind-video::after,
 .tl-clip.kind-image::after {
@@ -427,20 +423,14 @@
   height: 14px;
   z-index: 2;
   pointer-events: none;
-  background: var(--clip-bar);
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
-}
-.tl-clip.kind-text {
-  background: var(--clip-fill);
-  border-color: var(--clip-edge);
-}
-.tl-clip.kind-text:hover {
-  border-color: color-mix(in srgb, var(--color-indigo) 45%, white);
+  background: var(--clip-bottombar);
+  border-top: 1px solid var(--clip-border);
 }
 .tl-clip.selected {
   z-index: 2;
-  border-color: color-mix(in srgb, var(--color-indigo) 42%, white);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.28), 0 0 0 1px var(--accent-line);
+  border-color: var(--color-indigo);
+  /* Inset ring keeps the selection outline inside the row so it never bleeds over the sticky track heads. */
+  box-shadow: inset 0 0 0 1px var(--color-indigo);
 }
 
 .clip-thumb {
@@ -464,7 +454,7 @@
   width: calc(100% - 8px);
   height: calc(100% - 32px);
   pointer-events: none;
-  fill: rgba(226, 236, 255, 0.55);
+  fill: var(--clip-wave);
 }
 .clip-topbar {
   position: absolute;
@@ -477,7 +467,7 @@
   align-items: center;
   gap: 6px;
   padding: 0 6px;
-  background: var(--clip-bar);
+  background: var(--clip-topbar);
   pointer-events: none;
 }
 .clip-title {
@@ -487,11 +477,10 @@
   font-weight: var(--font-weight-medium);
   letter-spacing: -0.01em;
   line-height: 1;
-  color: #f1f5ff;
+  color: var(--clip-text);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.3);
 }
 .clip-duration {
   flex-shrink: 0;
@@ -500,12 +489,8 @@
   font-weight: var(--font-weight-regular);
   line-height: 1;
   font-variant-numeric: tabular-nums lining-nums;
-  color: rgba(226, 236, 255, 0.78);
+  color: var(--clip-text-dim);
   white-space: nowrap;
-}
-.tl-clip.kind-text .clip-topbar,
-.tl-clip.kind-audio .clip-topbar {
-  background: var(--clip-bar);
 }
 .clip-content {
   position: absolute;
@@ -523,19 +508,18 @@
   height: 18px;
   flex-shrink: 0;
   border-radius: 4px;
-  color: var(--text-2);
+  color: var(--clip-text);
   background: var(--clip-scrim);
-  border: 1px solid var(--border-subtle);
 }
 .tl-clip.kind-audio .clip-icon,
 .tl-clip.kind-text .clip-icon {
-  color: var(--text-2);
+  color: var(--clip-text);
 }
 .clip-name {
   font-size: 12px;
   font-weight: var(--font-weight-medium);
   letter-spacing: -0.01em;
-  color: var(--text-1);
+  color: var(--clip-text);
   background: var(--clip-label-bg);
   padding: 1px 5px;
   border-radius: 4px;
@@ -567,14 +551,14 @@
   pointer-events: none;
 }
 .clip-flag.speed {
-  color: var(--text-3);
+  color: var(--clip-text-dim);
   background: var(--clip-flag-bg);
-  border: 1px solid var(--border-subtle);
+  border: 0;
 }
 .clip-flag.kf {
   color: var(--color-amber);
-  background: rgba(242, 201, 76, 0.1);
-  border: 1px solid var(--warning-line);
+  background: var(--warning-soft);
+  border: 0;
 }
 .clip-flag.speed + .clip-flag.kf {
   right: 5px;
@@ -664,7 +648,7 @@
   color: var(--text-2);
   background: var(--color-panel-hover-solid);
   border: 1px solid var(--border);
-  box-shadow: 0 0 0 2px var(--color-near-black);
+  box-shadow: 0 0 0 2px var(--bg-inset);
   font-size: 11px;
   font-weight: var(--font-weight-medium);
   white-space: nowrap;
@@ -677,9 +661,9 @@
   color: var(--text-1);
 }
 .tl-transition.selected {
-  border-color: var(--accent-bright);
+  border-color: var(--accent-line);
   color: var(--text-1);
-  box-shadow: 0 0 0 2px var(--color-near-black), 0 0 0 3px var(--color-indigo);
+  box-shadow: 0 0 0 2px var(--bg-inset), 0 0 0 3px var(--accent-line);
   z-index: 6;
 }
 .tr-glyph {
@@ -713,7 +697,7 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  left: -0.5px;
+  left: 0;
   width: 1px;
   background: var(--color-indigo);
 }
@@ -744,9 +728,9 @@
   min-width: 232px;
   max-width: 288px;
   padding: 4px;
-  border-radius: var(--radius-cards);
+  border-radius: 10px;
   background: var(--color-panel-solid);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-subtle);
   box-shadow: var(--shadow-flyout);
   outline: none;
 }

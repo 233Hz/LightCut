@@ -47,7 +47,7 @@ export function applyTheme(theme: ThemeMode): void {
   root.style.colorScheme = theme;
   document
     .querySelector('meta[name="theme-color"]')
-    ?.setAttribute('content', theme === 'dark' ? '#0a0a0b' : '#f7f7f8');
+    ?.setAttribute('content', theme === 'dark' ? '#0a0a0b' : '#f2f2f3');
   for (const listener of listeners) listener(theme);
 }
 
